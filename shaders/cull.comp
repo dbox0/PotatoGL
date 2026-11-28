@@ -1,0 +1,57 @@
+#version 430 core
+// Frustum culling, one thread per draw slot. Static slots append themselves to their command's
+// instance range (instanceCount starts at 0) and write their slot into the draw id buffer the
+// geometry reads instead of an identity mapping. Skinned slots have one command each: 0 or 1 instance.
+layout(local_size_x = 64) in;
+
+struct Item {
+    vec3 center;  // world-space AABB
+    uint command;
+    vec3 extent;
+    uint flags;   // 1 = highlighted, 2 = skinned
+};
+
+struct Command {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    int baseVertex;
+    uint baseInstance;
+};
+
+layout(std430, binding = 0) readonly buffer Items { Item items[]; };
+layout(std430, binding = 1) buffer Static { Command staticCmds[]; };
+layout(std430, binding = 2) buffer StaticHighlight { Command staticHighlightCmds[]; };  // parallel to Static
+layout(std430, binding = 3) buffer Skinned { Command skinnedCmds[]; };
+layout(std430, binding = 4) buffer SkinnedHighlight { Command skinnedHighlightCmds[]; };  // parallel to Skinned
+layout(std430, binding = 5) writeonly buffer DrawIds { uint drawIds[]; };
+
+uniform vec4 uPlanes[6];
+uniform int uPlaneCount;
+uniform uint uItemCount;
+
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= uItemCount)
+        return;
+    Item item = items[slot];
+    for (int p = 0; p < uPlaneCount; ++p) {
+        vec4 plane = uPlanes[p];
+        if (dot(plane.xyz, item.center) + plane.w + dot(abs(plane.xyz), item.extent) < 0.0)
+            return;
+    }
+
+    bool highlight = (item.flags & 1u) != 0u;
+    if ((item.flags & 2u) != 0u) {
+        skinnedCmds[item.command].instanceCount = 1u;
+        if (highlight)
+            skinnedHighlightCmds[item.command].instanceCount = 1u;
+        return;
+    }
+    uint n = atomicAdd(staticCmds[item.command].instanceCount, 1u);
+    drawIds[staticCmds[item.command].baseInstance + n] = slot;
+    if (highlight) {
+        uint h = atomicAdd(staticHighlightCmds[item.command].instanceCount, 1u);
+        drawIds[staticHighlightCmds[item.command].baseInstance + h] = slot;
+    }
+}

@@ -55,9 +55,13 @@ void DebugPanel::draw(const OverlayContext& context)
 
         if (ImGui::CollapsingHeader("Renderer", ImGuiTreeNodeFlags_DefaultOpen)) {
             const Renderer::Stats s = renderer.stats();
-            ImGui::Text("%zu models, %lld instances, %lld visible, %lld draws", s.models,
-                        static_cast<long long>(s.instances), static_cast<long long>(s.visibleInstances),
-                        static_cast<long long>(s.draws));
+            if (s.visibleInstances >= 0)
+                ImGui::Text("%zu models, %lld instances, %lld visible, %lld draws", s.models,
+                            static_cast<long long>(s.instances), static_cast<long long>(s.visibleInstances),
+                            static_cast<long long>(s.draws));
+            else
+                ImGui::Text("%zu models, %lld instances, %lld draws (culled on GPU)", s.models,
+                            static_cast<long long>(s.instances), static_cast<long long>(s.draws));
             usageRow("Vertices", s.vertices, s.vertexCapacity);
             usageRow("Indices", s.indices, s.indexCapacity);
             usageRow("Draws", s.draws, s.drawCapacity);
@@ -65,9 +69,9 @@ void DebugPanel::draw(const OverlayContext& context)
             ImGui::TextDisabled("Layer size %dx%d", s.textureSize, s.textureSize);
             ImGui::Text("%zu lights, %zu cluster refs", s.lights, s.clusterRefs);
 
-            bool culling = renderer.culling();
-            if (ImGui::Checkbox("Frustum culling", &culling))
-                renderer.setCulling(culling);
+            int culling = static_cast<int>(renderer.culling());
+            if (ImGui::Combo("Culling", &culling, "Off\0CPU\0GPU\0"))
+                renderer.setCulling(static_cast<Renderer::Culling>(culling));
             float renderScale = renderer.renderScale();
             if (ImGui::SliderFloat("Render scale", &renderScale, 0.25f, 1.0f, "%.2f"))
                 renderer.setRenderScale(renderScale);

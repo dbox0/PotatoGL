@@ -28,5 +28,6 @@ public:
     void draw() const;
 
     GLsizei size() const { return m_uploadedCount; }
+    GLuint buffer() const { return m_buffer; }  // for compute shaders that fill in instance counts
     GLsizeiptr capacity() const { return m_capacity; }
 };

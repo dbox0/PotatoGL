@@ -55,7 +55,7 @@ public:
         GLsizeiptr vertices, vertexCapacity;
         GLsizeiptr indices, indexCapacity;
         GLsizeiptr instances;
-        GLsizeiptr visibleInstances;  // after frustum culling, last view rendered
+        GLsizeiptr visibleInstances;  // after frustum culling, last view rendered; -1: counted on the GPU
         GLsizeiptr draws, drawCapacity;
         GLsizei textureLayers, textureLayerCapacity, textureSize;
         std::size_t models;
@@ -91,6 +91,13 @@ public:
         std::uint32_t entityId = PickBuffer::NoId;
     };
 
+    enum class Culling
+    {
+        Off,
+        Cpu,  // per-pass loop over instances, uploads compacted commands
+        Gpu,  // cull.comp fills the commands' instance counts; no readback
+    };
+
     struct ShadowSettings
     {
         bool enabled = true;
@@ -112,6 +119,16 @@ private:
         glm::vec3 center;
         glm::vec3 extent;
     };
+
+    // Matches the std430 struct in cull.comp
+    struct CullItem
+    {
+        glm::vec3 center;
+        GLuint command;  // static: index among non-empty groups; skinned: its own command
+        glm::vec3 extent;
+        GLuint flags;    // 1 = highlighted, 2 = skinned
+    };
+    static_assert(sizeof(CullItem) == 32);
 
     struct SkinnedSubmesh
     {
@@ -147,6 +164,7 @@ private:
     Shader m_tonemapShader;
     Shader m_depthShader;
     Shader m_skinShader;
+    Shader m_cullShader;
     Shader m_spriteShader;
     Shader m_spritePickShader;
     RenderTarget m_windowTarget;  // HDR scene for render(target = nullptr)
@@ -222,7 +240,11 @@ private:
     // cull() fills the indirect buffers for one view; static instances reach their DrawData
     // through m_visibleIds, uploaded as the geometry's draw ids
     std::vector<GLuint> m_visibleIds;
-    bool m_culling = true;
+    std::vector<CullItem> m_cullItems;  // one per slot of m_draws
+    GLuint m_cullItemSsbo = 0;
+    GLsizeiptr m_cullItemBytes = 1024 * sizeof(CullItem);
+    bool m_cullItemsDirty = true;
+    Culling m_culling = Culling::Gpu;
     bool m_cullValid = false;
     bool m_cullClampNear = false;
     glm::mat4 m_culledViewProj{1.0f};
@@ -278,6 +300,9 @@ private:
     GLint m_groundColorLocation = -1;
     GLint m_exposureLocation = -1;
     GLint m_tonemapOutputLocation = -1;
+    GLint m_cullPlanesLocation = -1;
+    GLint m_cullPlaneCountLocation = -1;
+    GLint m_cullItemCountLocation = -1;
     GLint m_pickViewProjLocation = -1;
     GLint m_maskViewProjLocation = -1;
     GLint m_dilateWidthLocation = -1;
@@ -295,6 +320,8 @@ private:
     void uploadDraws();
     // clampNear: keep what lies before the near plane (the shadow pass flattens it onto it)
     void cull(const glm::mat4& viewProj, bool clampNear);
+    void cullCpu(const glm::vec4* planes, int planeCount);
+    void cullGpu(const glm::vec4* planes, int planeCount);
     void uploadLights();
     void uploadClusters();
     void renderShadowMap(const ViewMatrices& view);
@@ -370,9 +397,9 @@ public:
     void setDepthPrepass(bool enabled) { m_depthPrepass = enabled; }
     bool depthPrepass() const          { return m_depthPrepass; }
     ShadowSettings& shadowSettings()   { return m_shadowSettings; }
-    // CPU frustum culling of instances against each pass's view
-    void setCulling(bool enabled) { m_culling = enabled; m_cullValid = false; }
-    bool culling() const          { return m_culling; }
+    // Frustum culling of instances against each pass's view
+    void setCulling(Culling mode) { m_culling = mode; m_cullValid = false; }
+    Culling culling() const       { return m_culling; }
 
     // Scene resolution relative to the output, [0.25, 1]; the tonemap pass upscales
     void setRenderScale(float scale) { m_renderScale = std::clamp(scale, 0.25f, 1.0f); }

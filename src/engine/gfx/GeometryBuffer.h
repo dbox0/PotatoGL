@@ -36,7 +36,9 @@ public:
     MeshRange addMesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
     void reserveDraws(GLsizeiptr count);
     // Instance i of a draw reads DrawData slot ids[baseInstance + i]; reserveDraws(ids.size()) first
+    // Empty ids just orphans the buffer, for a compute shader to fill it
     void uploadDrawIds(std::span<const GLuint> ids);
+    GLuint drawIdBuffer() const { return m_drawIdVbo; }
 
     void bind() const;
 

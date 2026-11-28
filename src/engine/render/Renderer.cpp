@@ -47,9 +47,11 @@ Renderer::Renderer(const Config& config)
     glGenBuffers(1, &m_clusterSsbo);
     glGenBuffers(1, &m_clusterLightSsbo);
     glGenBuffers(1, &m_materialSsbo);
+    glGenBuffers(1, &m_cullItemSsbo);
     streamBuffer(m_lightSsbo, m_lightSsboBytes, nullptr, 0);
     streamBuffer(m_clusterSsbo, m_clusterSsboBytes, nullptr, 0);
     streamBuffer(m_clusterLightSsbo, m_clusterLightSsboBytes, nullptr, 0);
+    streamBuffer(m_cullItemSsbo, m_cullItemBytes, nullptr, 0);
     addMaterial(Material{});  // DefaultMaterial
     glGenVertexArrays(1, &m_emptyVao);
     // Allocated up front so the shadow sampler always has a depth texture behind it
@@ -75,6 +77,7 @@ std::unique_ptr<Renderer> Renderer::create(const Config& config)
         !renderer->m_tonemapShader.load(resourcePath("shaders/fullscreen.vert"), resourcePath("shaders/tonemap.frag")) ||
         !renderer->m_depthShader.load(meshVert, resourcePath("shaders/depth.frag")) ||
         !renderer->m_skinShader.loadCompute(resourcePath("shaders/skin.comp")) ||
+        !renderer->m_cullShader.loadCompute(resourcePath("shaders/cull.comp")) ||
         !renderer->m_spriteShader.load(resourcePath("shaders/sprite.vert"), resourcePath("shaders/sprite.frag")) ||
         !renderer->m_spritePickShader.load(resourcePath("shaders/sprite.vert"), resourcePath("shaders/spritePick.frag")))
         return nullptr;
@@ -107,6 +110,7 @@ Renderer::~Renderer()
     glDeleteBuffers(1, &m_clusterSsbo);
     glDeleteBuffers(1, &m_clusterLightSsbo);
     glDeleteBuffers(1, &m_materialSsbo);
+    glDeleteBuffers(1, &m_cullItemSsbo);
     glDeleteVertexArrays(1, &m_emptyVao);
     glDeleteBuffers(1, &m_spriteVbo);
     glDeleteVertexArrays(1, &m_spriteVao);
@@ -132,6 +136,10 @@ void Renderer::onShadersLoaded()
     m_groundColorLocation = m_shader.uniformLocation("uGroundColor");
     m_exposureLocation = m_tonemapShader.uniformLocation("uExposure");
     m_tonemapOutputLocation = m_tonemapShader.uniformLocation("uInvOutputSize");
+    m_cullPlanesLocation = m_cullShader.uniformLocation("uPlanes");
+    m_cullPlaneCountLocation = m_cullShader.uniformLocation("uPlaneCount");
+    m_cullItemCountLocation = m_cullShader.uniformLocation("uItemCount");
+    m_cullValid = false;
     m_pickViewProjLocation = m_pickShader.uniformLocation("uViewProj");
     m_maskViewProjLocation = m_maskShader.uniformLocation("uViewProj");
     m_dilateWidthLocation = m_dilateShader.uniformLocation("uWidth");
@@ -155,6 +163,8 @@ const std::string& Renderer::shaderError() const
         return m_tonemapShader.lastError();
     if (!m_depthShader.lastError().empty())
         return m_depthShader.lastError();
+    if (!m_cullShader.lastError().empty())
+        return m_cullShader.lastError();
     return m_skinShader.lastError();
 }
 
@@ -625,6 +635,7 @@ void Renderer::renderShadowMap(const ViewMatrices& view)
     m_shadowMatrix = toUv * lightViewProj;
     m_shadowNormalOffset = 1.5f * texel;
 
+    cull(lightViewProj, true);  // before the bind: the GPU path dispatches a compute program
     m_shadowMap.bind();
     glViewport(0, 0, settings.size, settings.size);
     glClear(GL_DEPTH_BUFFER_BIT);
@@ -633,7 +644,6 @@ void Renderer::renderShadowMap(const ViewMatrices& view)
     glPolygonOffset(1.5f, 2.0f);
     m_depthShader.use();
     Shader::setMat4(m_depthViewProjLocation, lightViewProj);
-    cull(lightViewProj, true);
     drawScene(false);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_DEPTH_CLAMP);
@@ -675,8 +685,27 @@ void Renderer::uploadDraws()
         m_highlightCount += draw.highlight ? 1 : 0;
     m_draws.insert(m_draws.end(), m_skinnedDraws.begin(), m_skinnedDraws.end());
 
+    m_cullItems.clear();
+    GLuint command = 0;
+    for (std::size_t s = 0; s < submeshCount; ++s) {
+        if (m_groupStart[s + 1] == m_groupStart[s])
+            continue;
+        for (GLuint slot = m_groupStart[s]; slot < m_groupStart[s + 1]; ++slot) {
+            const WorldBox& box = m_drawBoxes[slot];
+            m_cullItems.push_back({box.center, command, box.extent, slot < m_highlightCursor[s] ? 1u : 0u});
+        }
+        ++command;
+    }
+    for (std::size_t k = 0; k < m_skinnedDraws.size(); ++k) {
+        const WorldBox& box = m_skinnedBoxes[k];
+        m_cullItems.push_back({box.center, static_cast<GLuint>(k), box.extent,
+                               2u | (m_skinnedDraws[k].highlight ? 1u : 0u)});
+    }
+    m_cullItemsDirty = true;
+
     const auto slots = static_cast<GLsizeiptr>(m_draws.size());
-    m_geometry.reserveDraws(slots);
+    // GPU culling writes highlighted ids to a second region after the static ones
+    m_geometry.reserveDraws(2 * slots);
     m_skinned.reserveDraws(slots);
     while (m_drawSsboCapacity < slots)
         m_drawSsboCapacity *= 2;
@@ -687,8 +716,7 @@ void Renderer::uploadDraws()
     m_cullValid = false;
 }
 
-// Gribb-Hartmann planes from the clip matrix; a box is out when it lies wholly behind one.
-// Visible static slots keep their order, so each group's highlighted ones still come first.
+// Gribb-Hartmann planes from the clip matrix; a box is out when it lies wholly behind one
 void Renderer::cull(const glm::mat4& viewProj, bool clampNear)
 {
     if (m_cullValid && m_cullClampNear == clampNear && m_culledViewProj == viewProj)
@@ -698,8 +726,17 @@ void Renderer::cull(const glm::mat4& viewProj, bool clampNear)
     m_culledViewProj = viewProj;
 
     const glm::mat4 t = glm::transpose(viewProj);
-    glm::vec4 planes[6] = {t[3] + t[0], t[3] - t[0], t[3] + t[1], t[3] - t[1], t[3] - t[2], t[3] + t[2]};
-    const int planeCount = !m_culling ? 0 : clampNear ? 5 : 6;
+    const glm::vec4 planes[6] = {t[3] + t[0], t[3] - t[0], t[3] + t[1], t[3] - t[1], t[3] - t[2], t[3] + t[2]};
+    const int planeCount = m_culling == Culling::Off ? 0 : clampNear ? 5 : 6;
+    if (m_culling == Culling::Gpu)
+        cullGpu(planes, planeCount);
+    else
+        cullCpu(planes, planeCount);
+}
+
+// Visible static slots keep their order, so each group's highlighted ones still come first
+void Renderer::cullCpu(const glm::vec4* planes, int planeCount)
+{
     auto visible = [&](const WorldBox& box) {
         for (int p = 0; p < planeCount; ++p) {
             const glm::vec3 n(planes[p]);
@@ -750,6 +787,63 @@ void Renderer::cull(const glm::mat4& viewProj, bool clampNear)
     }
     m_skinnedIndirect.upload();
     m_skinnedHighlightIndirect.upload();
+}
+
+// Every non-empty group gets a command with no instances, reserving its group's slot range in the
+// draw ids (highlighted: the same range after all static slots); cull.comp counts the visible ones in.
+// The command count stays fixed, since drawing a GPU-written count needs GL 4.6.
+void Renderer::cullGpu(const glm::vec4* planes, int planeCount)
+{
+    const auto staticCount = static_cast<GLuint>(m_drawBoxes.size());
+    m_indirect.clear();
+    m_highlightIndirect.clear();
+    for (std::size_t s = 0; s + 1 < m_groupStart.size(); ++s) {
+        if (m_groupStart[s + 1] == m_groupStart[s])
+            continue;
+        m_indirect.add(m_submeshes[s].range, 0, m_groupStart[s]);
+        m_highlightIndirect.add(m_submeshes[s].range, 0, staticCount + m_groupStart[s]);
+    }
+    m_skinnedIndirect.clear();
+    m_skinnedHighlightIndirect.clear();
+    for (std::size_t k = 0; k < m_skinnedDraws.size(); ++k) {
+        const auto slot = static_cast<GLuint>(staticCount + k);
+        m_skinnedIndirect.add(m_skinnedRanges[k], 0, slot);
+        m_skinnedHighlightIndirect.add(m_skinnedRanges[k], 0, slot);
+    }
+    m_indirect.upload();
+    m_highlightIndirect.upload();
+    m_skinnedIndirect.upload();
+    m_skinnedHighlightIndirect.upload();
+    m_geometry.uploadDrawIds({});
+    m_culledInstances = -1;
+
+    if (m_cullItems.empty())
+        return;
+    if (m_cullItemsDirty) {
+        streamBuffer(m_cullItemSsbo, m_cullItemBytes, m_cullItems.data(),
+                     static_cast<GLsizeiptr>(m_cullItems.size() * sizeof(CullItem)));
+        m_cullItemsDirty = false;
+    }
+
+    GpuScope scope(m_profiler, "GPU cull");
+    m_cullShader.use();
+    glUniform4fv(m_cullPlanesLocation, 6, &planes[0].x);
+    glUniform1i(m_cullPlaneCountLocation, planeCount);
+    const auto count = static_cast<GLuint>(m_cullItems.size());
+    glUniform1ui(m_cullItemCountLocation, count);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_cullItemSsbo);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_indirect.buffer());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_highlightIndirect.buffer());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_skinnedIndirect.buffer());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_skinnedHighlightIndirect.buffer());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_geometry.drawIdBuffer());
+    // Mesa crocus on Haswell intermittently hangs the GPU on a compute dispatch queued after
+    // 3D work in the same batch (seen even with an empty shader); a flush starts a new batch
+    glFlush();
+    glDispatchCompute((count + 63) / 64, 1, 1);
+    glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+    for (GLuint binding = 0; binding <= 5; ++binding)
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, 0);
 }
 
 void Renderer::prepare()
@@ -991,12 +1085,12 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
 void Renderer::renderIds(const glm::mat4& viewProj, const PickBuffer& target)
 {
     prepare();
+    cull(viewProj, false);
     target.bind();
     glViewport(0, 0, target.width(), target.height());
     target.clear();
     m_pickShader.use();
     Shader::setMat4(m_pickViewProjLocation, viewProj);
-    cull(viewProj, false);
     drawScene(false);
     if (!m_sprites.empty()) {
         buildSprites(nullptr);
@@ -1010,6 +1104,7 @@ void Renderer::renderIds(const glm::mat4& viewProj, const PickBuffer& target)
 void Renderer::renderMask(const glm::mat4& viewProj, const RenderTarget& target, OutlineMask& mask)
 {
     prepare();
+    cull(viewProj, false);
     mask.resize(target);
     if (!mask.valid())
         return;
@@ -1025,7 +1120,6 @@ void Renderer::renderMask(const glm::mat4& viewProj, const RenderTarget& target,
     glDepthMask(GL_FALSE);
     m_maskShader.use();
     Shader::setMat4(m_maskViewProjLocation, viewProj);
-    cull(viewProj, false);
     drawScene(true);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
@@ -1076,8 +1170,9 @@ void Renderer::reloadShaders()
     const bool outline = m_outlineShader.reload();
     const bool tonemap = m_tonemapShader.reload();
     const bool depth = m_depthShader.reload();
+    const bool cull = m_cullShader.reload();
     m_skinShader.reload();
-    if (mesh || pick || mask || dilate || outline || tonemap || depth)
+    if (mesh || pick || mask || dilate || outline || tonemap || depth || cull)
         onShadersLoaded();
 }
 
@@ -1096,6 +1191,7 @@ void Renderer::pollShaderChanges()
     const bool outline = m_outlineShader.reloadIfChanged();
     const bool tonemap = m_tonemapShader.reloadIfChanged();
     const bool depth = m_depthShader.reloadIfChanged();
+    const bool cull = m_cullShader.reloadIfChanged();
     const bool skin = m_skinShader.reloadIfChanged();
     const bool sprite = m_spriteShader.reloadIfChanged() | m_spritePickShader.reloadIfChanged();
     if (sprite)
@@ -1105,7 +1201,7 @@ void Renderer::pollShaderChanges()
             s.dirty = s.model != InvalidModel;
         std::printf("Skinning shader reloaded\n");
     }
-    if (mesh || pick || mask || dilate || outline || tonemap || depth) {
+    if (mesh || pick || mask || dilate || outline || tonemap || depth || cull) {
         onShadersLoaded();
         std::printf("Shaders reloaded\n");
     }
