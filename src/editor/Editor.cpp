@@ -196,7 +196,7 @@ void Editor::update(const OverlayContext& context)
     const ImGuiWindow* projectWindow = ImGui::FindWindowByName(ProjectPanel::WindowName);
     m_consolePanel.draw(projectWindow ? projectWindow->DockId : 0);
     syncAssetSelection();
-    m_inspectorPanel.draw(context.scene, context.components, m_selection.active(), m_history, m_selection.size(),
+    m_inspectorPanel.draw(context.scene, context.components, m_selection.items(), m_history,
                           context.assets, m_thumbnails, m_selection.empty() ? m_projectPanel.selected() : std::string());
     // The tab bar only exists after the first frame, and it selects its last tab
     if (m_selectSceneTab && ImGui::GetFrameCount() > 1) {

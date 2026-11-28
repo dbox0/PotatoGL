@@ -20,10 +20,21 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 
 namespace fs = std::filesystem;
+
+// nullptr if there are none, the command itself if there is one, else a group
+static std::unique_ptr<EditCommand> combine(std::string name, std::vector<std::unique_ptr<EditCommand>> commands)
+{
+    if (commands.empty())
+        return nullptr;
+    if (commands.size() == 1)
+        return std::move(commands.front());
+    return groupCommand(std::move(name), std::move(commands));
+}
 
 InspectorPanel::Requests InspectorPanel::takeRequests()
 {
@@ -306,42 +317,100 @@ bool InspectorPanel::drawField(const FieldInfo& field, void* data)
     return changed;
 }
 
-void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, entt::entity selected,
-                          EditHistory& history, std::size_t selectionCount, AssetCache& assets,
-                          ThumbnailCache& thumbnails, const std::string& asset)
+bool InspectorPanel::sharedByAll(const ComponentInfo& info) const
+{
+    entt::registry& registry = m_scene->registry();
+    return std::all_of(m_targets.begin(), m_targets.end(), [&](entt::entity e) { return info.has(registry, e); });
+}
+
+bool InspectorPanel::fieldsMatch(const ComponentInfo& info) const
+{
+    if (m_targets.size() < 2)
+        return true;
+    entt::registry& registry = m_scene->registry();
+    const void* active = info.get(registry, m_targets.back());
+    if (!active)
+        return true;  // tag
+    for (const FieldInfo& field : info.fields) {
+        if (!field.visible)
+            continue;
+        const FieldValue value = field.get(active);
+        for (entt::entity e : m_targets) {
+            if (field.get(info.get(registry, e)) != value)
+                return false;
+        }
+    }
+    return true;
+}
+
+void InspectorPanel::propagate(const ComponentInfo& info, const FieldInfo& field, const FieldValue& value)
+{
+    if (!field.set)
+        return;
+    entt::registry& registry = m_scene->registry();
+    for (entt::entity e : m_targets) {
+        if (e == m_targets.back())
+            continue;
+        if (void* data = info.get(registry, e))
+            field.set(data, value);
+    }
+}
+
+void InspectorPanel::pushFieldEdit(const ComponentInfo& info, const FieldInfo& field, const FieldValue& before,
+                                   const FieldValue& after)
+{
+    std::vector<std::unique_ptr<EditCommand>> commands;
+    for (entt::entity e : m_targets)
+        commands.push_back(setFieldCommand(*m_scene, e, info, field, before, after));
+    m_history->push(combine("Edit " + info.name + " " + field.label, std::move(commands)));
+}
+
+void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, const std::vector<entt::entity>& selection,
+                          EditHistory& history, AssetCache& assets, ThumbnailCache& thumbnails, const std::string& asset)
 {
     m_history = &history;
     m_assets = &assets;
     m_components = &components;
     m_scene = &scene;
     entt::registry& registry = scene.registry();
+    m_targets.clear();
+    for (entt::entity e : selection) {
+        if (e != entt::null && registry.valid(e))
+            m_targets.push_back(e);
+    }
+    const entt::entity selected = m_targets.empty() ? entt::null : m_targets.back();
     if (ImGui::Begin("Inspector")) {
-        if ((selected == entt::null || !registry.valid(selected)) && !asset.empty()) {
+        if (selected == entt::null && !asset.empty()) {
             drawAsset(asset, assets, thumbnails);
-        } else if (selected == entt::null || !registry.valid(selected)) {
+        } else if (selected == entt::null) {
             ImGui::TextDisabled("Nothing selected");
         } else {
-            ImGui::TextDisabled("Entity %u", static_cast<unsigned>(entt::to_integral(selected)));
-            if (selectionCount > 1)
-                ImGui::TextDisabled("%zu objects selected, showing the active one", selectionCount);
+            if (m_targets.size() > 1)
+                ImGui::TextDisabled("%zu objects selected", m_targets.size());
+            else
+                ImGui::TextDisabled("Entity %u", static_cast<unsigned>(entt::to_integral(selected)));
             ImGui::PushItemWidth(-90.0f);
 
+            // Shown: components every selected object has, with the same values on all
+            const auto shown = [&](const ComponentInfo& info) { return sharedByAll(info) && fieldsMatch(info); };
             // A RectTransform places UI; its Transform is ignored
-            const bool rectTransform = registry.all_of<RectTransform>(selected);
+            const bool rectTransform = std::any_of(m_targets.begin(), m_targets.end(), [&](entt::entity e) {
+                return registry.all_of<RectTransform>(e);
+            });
             for (const auto& info : components.all()) {
                 if (rectTransform && info->id == "Transform")
                     continue;
-                if (!info->isScript && info->has(registry, selected))
+                if (!info->isScript && shown(*info))
                     drawComponent(*info, scene, selected);
             }
-            drawAddMenu("Add Component", false, components, scene, selected);
+            drawAddMenu("Add Component", false, components);
 
             ImGui::SeparatorText("Scripts");
             for (const auto& info : components.all()) {
-                if (info->isScript && info->has(registry, selected))
+                if (info->isScript && shown(*info))
                     drawComponent(*info, scene, selected);
             }
-            drawAddMenu("Add Script", true, components, scene, selected);
+            drawAddMenu("Add Script", true, components);
 
             ImGui::PopItemWidth();
         }
@@ -349,15 +418,28 @@ void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, ent
     ImGui::End();
     saveMaterial(assets);
 
-    if (selected != entt::null && registry.valid(selected)) {
+    if (selected != entt::null) {
         EditContext context{scene, components};
-        if (m_pendingAdd && !m_pendingAdd->has(registry, selected))
-            history.execute(context, addComponentCommand(scene, selected, *m_pendingAdd));
-        if (m_pendingRemove && m_pendingRemove->has(registry, selected))
-            history.execute(context, removeComponentCommand(scene, selected, *m_pendingRemove));
+        if (m_pendingAdd) {
+            std::vector<std::unique_ptr<EditCommand>> commands;
+            for (entt::entity e : m_targets) {
+                if (!m_pendingAdd->has(registry, e))
+                    commands.push_back(addComponentCommand(scene, e, *m_pendingAdd));
+            }
+            history.execute(context, combine("Add " + m_pendingAdd->name, std::move(commands)));
+        }
+        if (m_pendingRemove) {
+            std::vector<std::unique_ptr<EditCommand>> commands;
+            for (entt::entity e : m_targets) {
+                if (m_pendingRemove->has(registry, e))
+                    commands.push_back(removeComponentCommand(scene, e, *m_pendingRemove));
+            }
+            history.execute(context, combine("Remove " + m_pendingRemove->name, std::move(commands)));
+        }
     }
     m_pendingAdd = nullptr;
     m_pendingRemove = nullptr;
+    m_targets.clear();
 }
 
 void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt::entity e)
@@ -393,7 +475,9 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
             if (ImGui::Button("Edit in Canvas"))
                 m_requests.editCanvas = true;
         }
-        const bool driven = info.id == "Transform" && registry.all_of<BoneSocket>(e);
+        const bool driven = info.id == "Transform" && std::any_of(m_targets.begin(), m_targets.end(), [&](entt::entity t) {
+                                return registry.all_of<BoneSocket>(t);
+                            });
         if (driven)
             ImGui::TextDisabled("Driven by the Bone Socket");
         ImGui::BeginDisabled(driven);
@@ -410,17 +494,20 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
                 ImGui::PushID(field.key.c_str());
                 const FieldValue before = field.get(data);
                 const bool changed = drawField(field, data);
+                // The other selected objects follow live, so their values keep matching
+                if (changed)
+                    propagate(info, field, field.get(data));
                 if (field.asset != AssetKind::None || field.joint || field.type == FieldType::Enum ||
                     field.type == FieldType::Entity) {
                     // Drops and picks are complete edits as they happen
                     if (changed)
-                        m_history->push(setFieldCommand(scene, e, info, field, before, field.get(data)));
+                        pushFieldEdit(info, field, before, field.get(data));
                 } else if (ImGui::IsItemActivated())
                     m_editStart = before;
                 if (ImGui::IsItemDeactivated() && m_editStart) {
                     const FieldValue after = field.get(data);
                     if (ImGui::IsItemDeactivatedAfterEdit() && after != *m_editStart)
-                        m_history->push(setFieldCommand(scene, e, info, field, *m_editStart, after));
+                        pushFieldEdit(info, field, *m_editStart, after);
                     m_editStart.reset();
                 }
                 ImGui::PopID();
@@ -480,34 +567,40 @@ void InspectorPanel::drawAnchorPresets(const ComponentInfo& info, Scene& scene, 
             const glm::vec2 xs = span(lo.x, hi.x, h), ys = span(lo.y, hi.y, v);
             draw->AddRectFilled(ImVec2(xs.x + 2.0f, ys.x + 2.0f), ImVec2(xs.y - 2.0f, ys.y - 2.0f), IM_COL32(220, 90, 90, 255));
             if (clicked) {
-                const RectTransform before = rt;
-                const glm::vec2 anchorMin(h.x, v.x), anchorMax(h.y, v.y);
-                glm::vec2 pivot = rt.pivot;
-                if (io.KeyShift)
-                    pivot = glm::vec2(h.x == h.y ? h.x : 0.5f, v.x == v.y ? v.x : 0.5f);
-                const UIRect* rect = registry.try_get<UIRect>(e);
-                const UIRect* parentRect = registry.try_get<UIRect>(scene.parentOf(e));
-                if (rect && parentRect) {
-                    const glm::vec2 size = rect->max - rect->min;
-                    const glm::vec2 parentSize = parentRect->max - parentRect->min;
-                    const glm::vec2 aMin = parentRect->min + anchorMin * parentSize;
-                    const glm::vec2 aMax = parentRect->min + anchorMax * parentSize;
-                    rt.sizeDelta = size - (aMax - aMin);
-                    rt.anchoredPosition = rect->min + size * pivot - (aMin + (aMax - aMin) * pivot);
-                }
-                rt.anchorMin = anchorMin;
-                rt.anchorMax = anchorMax;
-                rt.pivot = pivot;
-                if (io.KeyAlt) {
-                    rt.anchoredPosition = glm::vec2(0.0f);
-                    if (h.x != h.y)
-                        rt.sizeDelta.x = 0.0f;
-                    if (v.x != v.y)
-                        rt.sizeDelta.y = 0.0f;
-                }
+                // Each selected object keeps its own rect
                 EditContext context{scene, *m_components};
-                if (auto command = componentEditCommand(context, e, info, &before, &rt, "Anchor Preset"))
-                    m_history->push(std::move(command));
+                std::vector<std::unique_ptr<EditCommand>> commands;
+                for (entt::entity target : m_targets) {
+                    RectTransform& t = registry.get<RectTransform>(target);
+                    const RectTransform before = t;
+                    const glm::vec2 anchorMin(h.x, v.x), anchorMax(h.y, v.y);
+                    glm::vec2 pivot = t.pivot;
+                    if (io.KeyShift)
+                        pivot = glm::vec2(h.x == h.y ? h.x : 0.5f, v.x == v.y ? v.x : 0.5f);
+                    const UIRect* rect = registry.try_get<UIRect>(target);
+                    const UIRect* parentRect = registry.try_get<UIRect>(scene.parentOf(target));
+                    if (rect && parentRect) {
+                        const glm::vec2 size = rect->max - rect->min;
+                        const glm::vec2 parentSize = parentRect->max - parentRect->min;
+                        const glm::vec2 aMin = parentRect->min + anchorMin * parentSize;
+                        const glm::vec2 aMax = parentRect->min + anchorMax * parentSize;
+                        t.sizeDelta = size - (aMax - aMin);
+                        t.anchoredPosition = rect->min + size * pivot - (aMin + (aMax - aMin) * pivot);
+                    }
+                    t.anchorMin = anchorMin;
+                    t.anchorMax = anchorMax;
+                    t.pivot = pivot;
+                    if (io.KeyAlt) {
+                        t.anchoredPosition = glm::vec2(0.0f);
+                        if (h.x != h.y)
+                            t.sizeDelta.x = 0.0f;
+                        if (v.x != v.y)
+                            t.sizeDelta.y = 0.0f;
+                    }
+                    if (auto command = componentEditCommand(context, target, info, &before, &t, "Anchor Preset"))
+                        commands.push_back(std::move(command));
+                }
+                m_history->push(combine("Anchor Preset", std::move(commands)));
                 ImGui::CloseCurrentPopup();
             }
             ImGui::PopID();
@@ -516,8 +609,8 @@ void InspectorPanel::drawAnchorPresets(const ComponentInfo& info, Scene& scene, 
     ImGui::EndPopup();
 }
 
-void InspectorPanel::drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components,
-                                 Scene& scene, entt::entity e)
+// Lists what some selected object lacks; adding gives it to every one that lacks it
+void InspectorPanel::drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components)
 {
     ImGui::Spacing();
     if (ImGui::Button(button, ImVec2(-1.0f, 0.0f)))
@@ -525,7 +618,7 @@ void InspectorPanel::drawAddMenu(const char* button, bool scripts, const Compone
     if (ImGui::BeginPopup(button)) {
         bool any = false;
         for (const auto& info : components.all()) {
-            if (info->isScript != scripts || !info->addable || info->has(scene.registry(), e))
+            if (info->isScript != scripts || !info->addable || sharedByAll(*info))
                 continue;
             any = true;
             if (ImGui::MenuItem(info->name.c_str()))

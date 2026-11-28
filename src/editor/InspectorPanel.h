@@ -15,8 +15,9 @@ class EditHistory;
 class Scene;
 class ThumbnailCache;
 
-// Shows the active object's components, or the selected Project asset when no object is
-// selected. Materials are edited here and saved as soon as a widget is let go.
+// Shows the selected objects' components, or the selected Project asset when no object is
+// selected. With several objects selected it shows the components they all have whose
+// fields all match, and edits, adds and removes apply to every one of them. Materials are edited here and saved as soon as a widget is let go.
 class InspectorPanel
 {
 public:
@@ -48,6 +49,7 @@ private:
     AssetCache* m_assets = nullptr;    // valid during draw()
     const ComponentRegistry* m_components = nullptr;  // valid during draw()
     Scene* m_scene = nullptr;                         // valid during draw()
+    std::vector<entt::entity> m_targets;              // selected objects, active last; valid during draw()
     // For the component being drawn: clips embedded in its model, joints of its skeleton
     std::vector<std::string> m_embeddedClips;
     std::vector<std::string> m_jointNames;
@@ -60,11 +62,17 @@ private:
     Requests m_requests;
 
     bool drawField(const FieldInfo& field, void* data);
+    bool sharedByAll(const ComponentInfo& info) const;
+    bool fieldsMatch(const ComponentInfo& info) const;
+    // Copies field's value from the active object's component to the other targets'
+    void propagate(const ComponentInfo& info, const FieldInfo& field, const FieldValue& value);
+    // Already applied: field went from before to after on every target
+    void pushFieldEdit(const ComponentInfo& info, const FieldInfo& field, const FieldValue& before,
+                       const FieldValue& after);
     bool entitySlot(const char* label, entt::entity& value);
     void drawComponent(const ComponentInfo& info, Scene& scene, entt::entity e);
     void drawAnchorPresets(const ComponentInfo& info, Scene& scene, entt::entity e);
-    void drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components, Scene& scene,
-                     entt::entity e);
+    void drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components);
     void drawAsset(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails);
     void drawMaterial(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails);
     void saveMaterial(AssetCache& assets);
@@ -74,9 +82,9 @@ public:
     // Project view, and has a picker listing every asset of kind (and extra). True when value changed.
     bool assetSlot(const char* label, AssetKind kind, std::string& value, const std::vector<std::string>& extra = {});
 
-    // selected: the active object; selectionCount: how many are selected in all.
+    // selection: the selected objects, the active one last.
     // asset: the Project view's selection, shown when no object is selected.
-    void draw(Scene& scene, const ComponentRegistry& components, entt::entity selected, EditHistory& history,
-              std::size_t selectionCount, AssetCache& assets, ThumbnailCache& thumbnails, const std::string& asset);
+    void draw(Scene& scene, const ComponentRegistry& components, const std::vector<entt::entity>& selection,
+              EditHistory& history, AssetCache& assets, ThumbnailCache& thumbnails, const std::string& asset);
     Requests takeRequests();
 };
