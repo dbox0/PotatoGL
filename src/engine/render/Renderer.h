@@ -105,6 +105,21 @@ public:
         float distance = 30.0f;
     };
 
+    enum class Tonemapper
+    {
+        Aces,
+        Reinhard,
+        None,  // clamp only
+    };
+
+    // Applied by the final fullscreen pass
+    struct PostProcessSettings
+    {
+        float exposure = 1.0f;
+        Tonemapper tonemapper = Tonemapper::Aces;
+        bool fxaa = true;
+    };
+
 private:
     struct Submesh
     {
@@ -190,7 +205,7 @@ private:
     glm::vec3 m_sunRadiance{0.0f};
     glm::vec3 m_skyColor{0.30f, 0.36f, 0.45f};
     glm::vec3 m_groundColor{0.10f, 0.09f, 0.08f};
-    float m_exposure = 1.0f;
+    PostProcessSettings m_post;
     float m_renderScale = 1.0f;
     bool m_lightsDirty = true;
     bool m_depthPrepass = false;
@@ -299,6 +314,8 @@ private:
     GLint m_skyColorLocation = -1;
     GLint m_groundColorLocation = -1;
     GLint m_exposureLocation = -1;
+    GLint m_tonemapperLocation = -1;
+    GLint m_fxaaLocation = -1;
     GLint m_tonemapOutputLocation = -1;
     GLint m_cullPlanesLocation = -1;
     GLint m_cullPlaneCountLocation = -1;
@@ -390,8 +407,9 @@ public:
         m_skyColor = sky;
         m_groundColor = ground;
     }
-    void setExposure(float exposure) { m_exposure = exposure; }
-    float exposure() const           { return m_exposure; }
+    void setExposure(float exposure) { m_post.exposure = exposure; }
+    float exposure() const           { return m_post.exposure; }
+    PostProcessSettings& postProcess() { return m_post; }
 
     // Depth-only pass first, so the lit pass shades each pixel once
     void setDepthPrepass(bool enabled) { m_depthPrepass = enabled; }

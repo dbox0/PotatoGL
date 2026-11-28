@@ -15,10 +15,12 @@
 // A script is a plain struct stored as a component. Every hook is optional:
 //   void onCreate(ScriptContext&);              when added
 //   void onStart(ScriptContext&);               before its first update
-//   void onUpdate(ScriptContext&, float dt);    every frame
-//   void onFixedUpdate(ScriptContext&, float);  every fixed step
-//   void onLateUpdate(ScriptContext&, float);   after all updates
+//   void onUpdate(ScriptContext&);              every frame
+//   void onFixedUpdate(ScriptContext&);         every fixed step
+//   void onLateUpdate(ScriptContext&);          after all updates
 //   void onDestroy(ScriptContext&);             when removed or its entity is destroyed
+// The update hooks may also take the step as a second parameter, (ScriptContext&, float dt);
+// it's the same value as Time::deltaTime().
 // Optional statics:
 //   static constexpr int order = 0;              lower runs first
 //   static void fields(ComponentInfo&);          inspector fields
@@ -29,12 +31,16 @@ template<typename T>
 concept HasOnStart = requires(T& t, ScriptContext& c) { t.onStart(c); };
 template<typename T>
 concept HasOnDestroy = requires(T& t, ScriptContext& c) { t.onDestroy(c); };
+// Update hooks come with or without dt
 template<typename T>
-concept HasOnUpdate = requires(T& t, ScriptContext& c, float dt) { t.onUpdate(c, dt); };
+concept HasOnUpdate = requires(T& t, ScriptContext& c, float dt) { t.onUpdate(c, dt); } ||
+                      requires(T& t, ScriptContext& c) { t.onUpdate(c); };
 template<typename T>
-concept HasOnFixedUpdate = requires(T& t, ScriptContext& c, float dt) { t.onFixedUpdate(c, dt); };
+concept HasOnFixedUpdate = requires(T& t, ScriptContext& c, float dt) { t.onFixedUpdate(c, dt); } ||
+                           requires(T& t, ScriptContext& c) { t.onFixedUpdate(c); };
 template<typename T>
-concept HasOnLateUpdate = requires(T& t, ScriptContext& c, float dt) { t.onLateUpdate(c, dt); };
+concept HasOnLateUpdate = requires(T& t, ScriptContext& c, float dt) { t.onLateUpdate(c, dt); } ||
+                          requires(T& t, ScriptContext& c) { t.onLateUpdate(c); };
 template<typename T>
 concept HasFields = requires(ComponentInfo& info) { T::fields(info); };
 
@@ -138,7 +144,10 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
             auto& transforms = scene.registry().storage<Transform>();
             for (auto [e, script] : scene.registry().view<T>(entt::exclude<Disabled>).each()) {
                 ScriptContext ctx{scene, e, &transforms};
-                script.onUpdate(ctx, dt);
+                if constexpr (requires { script.onUpdate(ctx, dt); })
+                    script.onUpdate(ctx, dt);
+                else
+                    script.onUpdate(ctx);
             }
         };
     }
@@ -147,7 +156,10 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
             auto& transforms = scene.registry().storage<Transform>();
             for (auto [e, script] : scene.registry().view<T>(entt::exclude<Disabled>).each()) {
                 ScriptContext ctx{scene, e, &transforms};
-                script.onFixedUpdate(ctx, dt);
+                if constexpr (requires { script.onFixedUpdate(ctx, dt); })
+                    script.onFixedUpdate(ctx, dt);
+                else
+                    script.onFixedUpdate(ctx);
             }
         };
     }
@@ -156,7 +168,10 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
             auto& transforms = scene.registry().storage<Transform>();
             for (auto [e, script] : scene.registry().view<T>(entt::exclude<Disabled>).each()) {
                 ScriptContext ctx{scene, e, &transforms};
-                script.onLateUpdate(ctx, dt);
+                if constexpr (requires { script.onLateUpdate(ctx, dt); })
+                    script.onLateUpdate(ctx, dt);
+                else
+                    script.onLateUpdate(ctx);
             }
         };
     }

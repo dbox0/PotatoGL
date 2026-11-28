@@ -2,11 +2,13 @@
 
 #include "engine/app/Overlay.h"
 #include "editor/AnimationViewer.h"
+#include "editor/AnimatorPanel.h"
 #include "editor/CanvasPanel.h"
 #include "editor/ConsolePanel.h"
 #include "editor/DebugPanel.h"
 #include "editor/EditHistory.h"
 #include "editor/InspectorPanel.h"
+#include "editor/PostProcessPanel.h"
 #include "editor/ProfilerPanel.h"
 #include "editor/ProjectPanel.h"
 #include "editor/SceneActions.h"
@@ -36,6 +38,7 @@ private:
     SceneHierarchyPanel m_hierarchyPanel;
     InspectorPanel m_inspectorPanel;
     ProfilerPanel m_profilerPanel;
+    PostProcessPanel m_postProcessPanel;
     ConsolePanel m_consolePanel;
     ProjectPanel m_projectPanel;
     SceneViewPanel m_sceneView;
@@ -43,6 +46,7 @@ private:
     CanvasPanel m_canvasPanel;
     ThumbnailCache m_thumbnails;
     AnimationViewer m_viewer;  // while open it replaces the scene UI
+    AnimatorPanel m_animator;  // drawn in both the scene UI and the viewer's
     SceneDialogs m_dialogs;
     bool m_selectSceneTab = true;  // the Scene view is the tab shown at startup
     bool m_resetLayout = false;
@@ -154,6 +158,8 @@ private:
     void openAnimationViewer(const OverlayContext& context, const std::string& model, const std::string& material,
                              const std::string& clip);
     void updateViewer(const OverlayContext& context);
+    void openAnimator(const OverlayContext& context, const std::string& ref);
+    void drawAnimator(const OverlayContext& context, bool inViewer);
 
     void setStatus(std::string message);
     void updateTitle(const OverlayContext& context);

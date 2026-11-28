@@ -22,6 +22,7 @@ enum class AssetKind
     Model,
     Animation,  // .anim, and "model#clip" references to clips embedded in models
     Pose,
+    AnimGraph,  // .animgraph: Animator Controller
     Script,
     Shader,
     Font,

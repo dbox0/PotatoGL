@@ -135,6 +135,8 @@ void Renderer::onShadersLoaded()
     m_skyColorLocation = m_shader.uniformLocation("uSkyColor");
     m_groundColorLocation = m_shader.uniformLocation("uGroundColor");
     m_exposureLocation = m_tonemapShader.uniformLocation("uExposure");
+    m_tonemapperLocation = m_tonemapShader.uniformLocation("uTonemapper");
+    m_fxaaLocation = m_tonemapShader.uniformLocation("uFxaa");
     m_tonemapOutputLocation = m_tonemapShader.uniformLocation("uInvOutputSize");
     m_cullPlanesLocation = m_cullShader.uniformLocation("uPlanes");
     m_cullPlaneCountLocation = m_cullShader.uniformLocation("uPlaneCount");
@@ -991,7 +993,9 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(m_emptyVao);
         m_tonemapShader.use();
-        glUniform1f(m_exposureLocation, m_exposure);
+        glUniform1f(m_exposureLocation, m_post.exposure);
+        glUniform1i(m_tonemapperLocation, static_cast<int>(m_post.tonemapper));
+        glUniform1i(m_fxaaLocation, m_post.fxaa ? 1 : 0);
         glUniform2f(m_tonemapOutputLocation, 1.0f / static_cast<float>(outputWidth),
                     1.0f / static_cast<float>(outputHeight));
         glActiveTexture(GL_TEXTURE0);
@@ -1030,7 +1034,8 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_sprites.swap(m_previewSprites);
     const glm::vec3 sunDirection = m_sunDirection, sunRadiance = m_sunRadiance;
     const glm::vec3 sky = m_skyColor, ground = m_groundColor, clear = m_clearColor;
-    const float exposure = m_exposure, renderScale = m_renderScale;
+    const PostProcessSettings post = m_post;
+    const float renderScale = m_renderScale;
     const bool shadows = m_shadowSettings.enabled, prepass = m_depthPrepass;
 
     const glm::vec3 back = glm::normalize(from);
@@ -1040,7 +1045,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skyColor = glm::vec3(0.40f, 0.42f, 0.48f);
     m_groundColor = glm::vec3(0.12f, 0.11f, 0.10f);
     m_clearColor = glm::vec3(0.028f);
-    m_exposure = 1.0f;
+    m_post = PostProcessSettings{};
     m_renderScale = 1.0f;
     m_shadowSettings.enabled = false;
     m_depthPrepass = false;
@@ -1074,7 +1079,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skyColor = sky;
     m_groundColor = ground;
     m_clearColor = clear;
-    m_exposure = exposure;
+    m_post = post;
     m_renderScale = renderScale;
     m_shadowSettings.enabled = shadows;
     m_depthPrepass = prepass;

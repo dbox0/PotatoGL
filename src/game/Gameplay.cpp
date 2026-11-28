@@ -4,6 +4,7 @@
 #include "game/Systems.h"
 #include "game/scripts/Rotator.h"
 
+#include "engine/core/EngineTime.h"
 #include "engine/core/Paths.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/render/Renderer.h"
@@ -77,18 +78,24 @@ bool Gameplay::init(const GameContext& context)
     return true;
 }
 
-// Gameplay runs at a fixed 60 Hz regardless of frame rate. The clamp stops a long stall
-// from triggering a burst of catch-up steps.
+// Fixed steps run at Time::fixedDeltaTime() (60 Hz by default) regardless of frame rate.
+// dt is Time::deltaTime(), already clamped, so a long stall can't trigger a burst of steps.
 void Gameplay::update(const GameContext& context, float dt)
 {
     m_scripts->update(dt);
 
-    m_accumulator = std::min(m_accumulator + dt, 0.25f);
-    while (m_accumulator >= FixedStep) {
-        fixedUpdate(context, FixedStep);
-        m_accumulator -= FixedStep;
+    const float step = potato::Time::fixedDeltaTime();
+    m_accumulator = std::min(m_accumulator + dt, potato::Time::maximumDeltaTime());
+    while (m_accumulator >= step) {
+        engineTime::FixedStepScope fixedStep;
+        fixedUpdate(context, step);
+        m_accumulator -= step;
     }
+}
 
+// App animates between update() and this, so LateUpdate hooks see this frame's poses
+void Gameplay::lateUpdate(const GameContext&, float dt)
+{
     m_scripts->lateUpdate(dt);
 }
 

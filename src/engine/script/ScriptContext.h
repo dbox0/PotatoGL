@@ -6,8 +6,12 @@
 #include "engine/scene/Scene.h"
 #include "engine/scene/Transform.h"
 #include "engine/script/EventListeners.h"
+#include "engine/script/GameObject.h"
 
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace detail
 {
@@ -40,6 +44,64 @@ public:
         : scene(s), self(e), m_transforms(transforms) {}
 
     entt::registry& registry() { return scene.registry(); }
+
+    // --- Unity style. See GameObject for everything an object handle can do. ---
+
+    // This script's object, or a handle for another one (an entt::entity field, say)
+    GameObject gameObject() const { return GameObject(scene, self); }
+    GameObject gameObject(entt::entity e) const { return GameObject(scene, e); }
+
+    // On this script's object; nullptr if it doesn't have one
+    template<typename T>
+    T* getComponent() { return scene.registry().try_get<T>(self); }
+    template<typename T>
+    bool hasComponent() { return scene.registry().all_of<T>(self); }
+    // Replaces one it already has. Never add the calling script's own type here.
+    template<typename T, typename... Args>
+    T& addComponent(Args&&... args) { return gameObject().addComponent<T>(std::forward<Args>(args)...); }
+    // Once the current hooks finish, so a script can remove itself
+    template<typename T>
+    void removeComponent() { gameObject().removeComponent<T>(); }
+    template<typename T>
+    T* getComponentInParent() { return gameObject().getComponentInParent<T>(); }
+    template<typename T>
+    T* getComponentInChildren() { return gameObject().getComponentInChildren<T>(); }
+
+    // First object with this name anywhere in the scene; empty if there's none
+    GameObject find(std::string_view name)
+    {
+        for (auto [e, n] : scene.registry().view<Name>().each()) {
+            if (e != scene.root() && n.value == name)
+                return GameObject(scene, e);
+        }
+        return {};
+    }
+
+    // Any object's T (the first one found), or nullptr: ctx.findObjectOfType<PlayerHealth>()
+    template<typename T>
+    T* findObjectOfType()
+    {
+        auto view = scene.registry().view<T>();
+        return view.begin() == view.end() ? nullptr : &view.template get<T>(*view.begin());
+    }
+
+    // Every object that has a T
+    template<typename T>
+    std::vector<GameObject> findObjectsOfType()
+    {
+        std::vector<GameObject> out;
+        for (const entt::entity e : scene.registry().view<T>())
+            out.emplace_back(scene, e);
+        return out;
+    }
+
+    // A new empty object (with a Transform); empty parent = top level
+    GameObject createGameObject(std::string name = "GameObject", GameObject parent = {})
+    {
+        return GameObject(scene, scene.createGameObject(std::move(name), parent ? parent.entity() : entt::null));
+    }
+
+    // --- Lower level: the raw registry, for the calling object ---
 
     template<typename T>
     T& get() { return scene.registry().get<T>(self); }

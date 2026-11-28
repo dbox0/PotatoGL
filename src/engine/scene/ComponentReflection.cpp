@@ -86,6 +86,15 @@ void registerSceneComponents(ComponentRegistry& components)
 
     components.add<Animator>("Animator")
         .property(
+            "controller", "Controller", FieldType::String,
+            [](const void* c) -> FieldValue { return static_cast<const Animator*>(c)->controller; },
+            [](void* c, const FieldValue& v) {
+                auto* animator = static_cast<Animator*>(c);
+                animator->controller = std::get<std::string>(v);
+                animator->resolved = false;
+            })
+        .asset(AssetKind::AnimGraph)
+        .property(
             "clip", "Clip", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const Animator*>(c)->clip; },
             [](void* c, const FieldValue& v) {
@@ -96,7 +105,11 @@ void registerSceneComponents(ComponentRegistry& components)
         .asset(AssetKind::Animation)
         .field<&Animator::speed>("speed", 0.01f)
         .field<&Animator::loop>("loop")
-        .field<&Animator::playOnStart>("playOnStart");
+        .field<&Animator::playOnStart>("playOnStart")
+        .field<&Animator::rootMotion>("rootMotion")
+        .options({"Off", "Apply", "Manual"})
+        .field<&Animator::culling>("culling")
+        .options({"Always Animate", "Cull Update"});
 
     components.add<BoneSocket>("BoneSocket")
         .property(

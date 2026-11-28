@@ -33,6 +33,7 @@ private:
     UiBarSystem m_uiBars;  // after m_scene: disconnects from its bus first
     PlayMode m_playMode = PlayMode::Play;
     PlayMode m_lastPlayMode = PlayMode::Play;
+    PlayMode m_timePlayMode = PlayMode::Edit;  // for spotting Play starting, to reset Time
     bool m_animationPreview = false;
     int m_fbWidth = 1;
     int m_fbHeight = 1;

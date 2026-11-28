@@ -93,16 +93,29 @@ set(WARNING_FLAGS "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,
 add_library(PotatoMath INTERFACE
         src/potato/Potato/Math.h
         src/potato/Potato/Math/Interpolation.h
+        src/potato/Potato/Math/Trig.h
         src/potato/Potato/Math/Types.h)
 add_library(Potato::Math ALIAS PotatoMath)
 target_include_directories(PotatoMath INTERFACE src/potato)
 target_link_libraries(PotatoMath INTERFACE glm::glm)
 target_compile_features(PotatoMath INTERFACE cxx_std_20)
 
+# Public SDK headers for user scripts: #include <Potato/Core.h> (Time, ...)
+add_library(PotatoCore INTERFACE
+        src/potato/Potato/Core.h
+        src/potato/Potato/Core/Time.h)
+add_library(Potato::Core ALIAS PotatoCore)
+target_include_directories(PotatoCore INTERFACE src/potato)
+target_compile_features(PotatoCore INTERFACE cxx_std_20)
+
 # Everything except the editor; must never link imgui
 add_library(engine STATIC
         src/engine/anim/AnimAsset.cpp
         src/engine/anim/AnimAsset.h
+        src/engine/anim/AnimGraph.cpp
+        src/engine/anim/AnimGraph.h
+        src/engine/anim/AnimGraphPlayer.cpp
+        src/engine/anim/AnimGraphPlayer.h
         src/engine/anim/AnimationSystem.cpp
         src/engine/anim/AnimationSystem.h
         src/engine/anim/Clip.h
@@ -137,6 +150,7 @@ add_library(engine STATIC
         src/engine/assets/SpriteMeta.cpp
         src/engine/assets/SpriteMeta.h
         src/engine/core/InplaceFunction.h
+        src/engine/core/EngineTime.h
         src/engine/core/EventBus.h
         src/engine/core/Input.h
         src/engine/core/LogCapture.cpp
@@ -189,6 +203,8 @@ add_library(engine STATIC
         src/engine/scene/SceneSerializer.h
         src/engine/scene/Transform.cpp
         src/engine/scene/Transform.h
+        src/engine/script/GameObject.h
+        src/engine/script/Script.h
         src/engine/script/ScriptContext.h
         src/engine/script/ScriptRegistry.h
         src/engine/script/ScriptRunner.cpp
@@ -208,7 +224,7 @@ add_library(engine STATIC
         src/engine/ui/UiText.cpp
         src/engine/ui/UiText.h)
 target_include_directories(engine PUBLIC src)
-target_link_libraries(engine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
+target_link_libraries(engine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
 # Debug and editor builds read the source tree, so shader edits hot reload and the editor's
 # Project view edits the real assets, not the copy next to the executable
 target_compile_definitions(engine PRIVATE "$<$<OR:$<CONFIG:Debug>,$<BOOL:${BUILD_EDITOR}>>:DEV_RESOURCE_DIR=\"${CMAKE_SOURCE_DIR}/\">")
@@ -229,6 +245,8 @@ if(BUILD_EDITOR)
     target_link_libraries(imgui PUBLIC SDL3::SDL3)
 
     add_library(editor STATIC
+            src/editor/AnimatorPanel.cpp
+            src/editor/AnimatorPanel.h
             src/editor/AnimationViewer.cpp
             src/editor/AnimationViewer.h
             src/editor/AssetOps.cpp
@@ -248,6 +266,8 @@ if(BUILD_EDITOR)
             src/editor/Editor.h
             src/editor/InspectorPanel.cpp
             src/editor/InspectorPanel.h
+            src/editor/PostProcessPanel.cpp
+            src/editor/PostProcessPanel.h
             src/editor/ProfilerPanel.cpp
             src/editor/ProfilerPanel.h
             src/editor/ProjectPanel.cpp
@@ -272,11 +292,15 @@ if(BUILD_EDITOR)
 endif()
 
 # Gameplay; links engine, never imgui. OBJECT so REGISTER_SCRIPT registrars aren't
-# dropped by the linker; new files are picked up on the next build.
-file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS src/game/*.cpp src/game/*.h)
+# dropped by the linker. Scripts made in the editor (Project > Create > Script) live in
+# assets/; new files are picked up on the next build.
+file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS src/game/*.cpp src/game/*.h assets/*.cpp assets/*.h)
 add_library(game OBJECT ${GAME_SOURCES})
 target_link_libraries(game PUBLIC engine)
-target_compile_options(game PRIVATE ${WARNING_FLAGS})
+target_include_directories(game PRIVATE assets)
+# Hooks that ignore their ScriptContext are normal in scripts; don't warn about them
+target_compile_options(game PRIVATE ${WARNING_FLAGS}
+        "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/wd4100,-Wno-unused-parameter>")
 
 add_executable(${PROJECT_NAME} src/main.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE engine game)

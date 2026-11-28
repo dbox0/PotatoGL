@@ -6,6 +6,16 @@
 #include <string>
 #include <vector>
 
+// A named marker on a clip's timeline. While the clip plays in Play mode, passing it sends an
+// AnimationEvent (AnimationSystem.h) through the scene's EventBus.
+struct ClipEvent
+{
+    float time = 0.0f;         // seconds
+    std::uint32_t hash = 0;    // NamedEvent::hash(name)
+    std::string name;
+    float value = 0.0f;        // free parameter for the listener
+};
+
 // Resampled at import to a fixed rate, so playback never searches for keyframes.
 // Frame-major: frames[frame * frameStride + track.offset ...], so sampling one pose reads
 // two contiguous blocks. Channels that never change are stored once, in Track::constant.
@@ -36,4 +46,5 @@ struct ClipData
     std::vector<Track> tracks;
     std::uint32_t frameStride = 0;
     std::vector<float> frames;
+    std::vector<ClipEvent> events;  // sorted by time; only .anim clips have them
 };

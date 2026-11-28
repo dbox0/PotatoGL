@@ -513,6 +513,20 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
                 ImGui::PopID();
             }
         ImGui::EndDisabled();
+        if (info.id == "Animator") {
+            const Animator& animator = registry.get<Animator>(e);
+            if (!animator.controller.empty()) {
+                if (ImGui::Button("Open Animator", ImVec2(-1.0f, 0.0f)))
+                    m_requests.openAnimator = animator.controller;
+                if (animator.graph.graph && !animator.graph.layers.empty()) {
+                    const std::string_view state = animator.currentState(0);
+                    ImGui::TextDisabled("State: %.*s%s", static_cast<int>(state.size()), state.data(),
+                                        animator.isInTransition(0) ? " (in transition)" : "");
+                }
+            } else if (!animator.clip.empty()) {
+                ImGui::TextDisabled("Plays the clip; set a Controller for a state machine");
+            }
+        }
         if (info.id == "SkinnedMeshRenderer") {
             const SkinnedMeshRenderer& skinned = registry.get<SkinnedMeshRenderer>(e);
             ImGui::BeginDisabled(!skinned.skeleton);
@@ -711,6 +725,11 @@ void InspectorPanel::drawAsset(const std::string& ref, AssetCache& assets, Thumb
     case AssetKind::Scene:
         if (ImGui::Button("Open Scene", ImVec2(-1.0f, 0.0f)))
             m_requests.openScene = ref;
+        break;
+    case AssetKind::AnimGraph:
+        if (ImGui::Button("Open in Animator", ImVec2(-1.0f, 0.0f)))
+            m_requests.openAnimator = ref;
+        ImGui::TextDisabled("Put it in an Animator's Controller field to use it");
         break;
     case AssetKind::Folder:
         break;

@@ -1,6 +1,7 @@
 #include "App.h"
 
 #include "engine/anim/AnimationSystem.h"
+#include "engine/core/EngineTime.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
 #include "engine/scene/ComponentReflection.h"
@@ -193,7 +194,9 @@ void App::syncRenderInstances(Scene& scene)
 }
 
 // Edit mode only animates with Preview on; entering Play starts every Animator over.
-// An overlay's scene is only evaluated: it sets its Animators' times itself.
+// An overlay's scene (the Animation Viewer's) always previews: Animators it sets times on
+// itself are marked driven, so only the ones playing a controller advance.
+// In Play mode the game camera culls and picks the level of detail.
 void App::updateAnimators(Scene& scene, float dt)
 {
     if (m_playMode != PlayMode::Edit && m_lastPlayMode == PlayMode::Edit)
@@ -205,9 +208,17 @@ void App::updateAnimators(Scene& scene, float dt)
     else if (m_playMode == PlayMode::Paused)
         tick = AnimationTick::Hold;
     if (&scene != &m_scene)
-        tick = AnimationTick::Hold;
+        tick = AnimationTick::Preview;
+    std::optional<AnimationView> view;
+    if (tick == AnimationTick::Play) {
+        glm::vec2 size;
+        const float aspect = gameViewSize(size) ? size.x / size.y
+                                                : static_cast<float>(m_fbWidth) / static_cast<float>(m_fbHeight);
+        if (const std::optional<ViewMatrices> camera = scene.gameCameraView(aspect))
+            view = AnimationView{camera->viewProj(), camera->proj[1][1]};
+    }
     GpuScope scope(m_renderer->profiler(), "Animation");
-    updateAnimation(scene, m_assets, *m_renderer, dt, tick);
+    updateAnimation(scene, m_assets, *m_renderer, dt, tick, view ? &*view : nullptr);
 }
 
 // Sprites and their sizes and borders, which follow hot reloads of the image and its .meta
@@ -344,6 +355,12 @@ void App::run()
             if (m_overlay->quitRequested())
                 m_running = false;
         }
+        if (m_playMode != PlayMode::Edit && m_timePlayMode == PlayMode::Edit)
+            engineTime::resetForPlay();
+        m_timePlayMode = m_playMode;
+        engineTime::beginFrame(dt, m_playMode == PlayMode::Play);
+        // Gameplay and its animation follow Time (scaled, clamped); the editor uses real time
+        const float gameDt = m_playMode == PlayMode::Edit ? dt : potato::Time::deltaTime();
 
         // With the editor, WASD only flies while looking (Unity style); otherwise W/E/R pick gizmos
         m_controller.setKeyboardEnabled(!m_overlay || m_controller.isLooking());
@@ -363,14 +380,17 @@ void App::run()
             uiLayoutSystem(m_scene, size);
             uiInputSystem(m_scene, input, dt);
         }
+        // Like Unity: Update, then animation, then LateUpdate, which sees this frame's poses
         if (m_game && m_playMode == PlayMode::Play)
-            m_game->update(gameContext(), dt);
+            m_game->update(gameContext(), gameDt);
+        Scene& scene = activeScene();
+        updateAnimators(scene, gameDt);
+        if (m_game && m_playMode == PlayMode::Play)
+            m_game->lateUpdate(gameContext(), gameDt);
         m_scene.registry().ctx().get<EventBus>().flush();
         if (m_playMode != PlayMode::Paused)
             m_uiBars.update(m_scene, dt, m_playMode == PlayMode::Play);
 
-        Scene& scene = activeScene();
-        updateAnimators(scene, dt);
         scene.updateWorldTransforms();
         resolveUiImages(m_scene);
         {

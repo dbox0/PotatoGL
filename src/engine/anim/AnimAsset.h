@@ -32,6 +32,14 @@ struct AuthoredTrack
     bool empty() const { return t.empty() && r.empty() && s.empty(); }
 };
 
+// A marker at a frame (fractions allowed); baked into ClipData::events
+struct AuthoredEvent
+{
+    float frame = 0.0f;
+    std::string name;
+    float value = 0.0f;
+};
+
 struct AuthoredClip
 {
     std::uint32_t skeletonHash = 0;
@@ -40,6 +48,7 @@ struct AuthoredClip
     int frameCount = 31;
     bool loop = true;
     std::vector<AuthoredTrack> tracks;
+    std::vector<AuthoredEvent> events;  // sorted by frame
 
     AuthoredTrack* track(std::string_view joint);
     AuthoredTrack& addTrack(const std::string& joint);  // the existing one if there is one
@@ -67,6 +76,9 @@ void setKey(std::vector<Key<glm::quat>>& keys, int frame, const glm::quat& value
 // Linear position / scale, nlerp rotation between keys; held before the first and after the last
 glm::vec3 sampleKeys(const std::vector<Key<glm::vec3>>& keys, float frame, const glm::vec3& fallback);
 glm::quat sampleKeys(const std::vector<Key<glm::quat>>& keys, float frame, const glm::quat& fallback);
+
+// Sorts events by frame, keeping the order of equal ones
+void sortEvents(std::vector<AuthoredEvent>& events);
 
 // To the fixed-rate runtime format; channels without keys hold the skeleton's bind pose
 ClipData bakeClip(const AuthoredClip& clip, const SkeletonData& skeleton, std::string name);

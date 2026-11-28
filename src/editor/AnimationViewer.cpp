@@ -1,7 +1,9 @@
 #include "AnimationViewer.h"
 
+#include "editor/AnimatorPanel.h"
 #include "editor/AssetOps.h"
 
+#include "engine/anim/AnimGraph.h"
 #include "engine/anim/Clip.h"
 #include "engine/anim/Pose.h"
 #include "engine/app/Overlay.h"
@@ -116,6 +118,7 @@ bool AnimationViewer::open(AssetCache& assets, Renderer& renderer, const std::st
         return false;
     }
     close();
+    m_assets = &assets;
     m_scene = std::make_unique<Scene>();
     m_model = model;
     m_name = std::filesystem::path(model).filename().string();
@@ -167,6 +170,8 @@ bool AnimationViewer::open(AssetCache& assets, Renderer& renderer, const std::st
     m_baseBind = false;
     m_status.clear();
     m_joint = -1;
+    m_controller.clear();
+    m_event = -1;
     m_loop = true;
     m_speed = 1.0f;
     selectClip(assets, start == m_clips.end() ? 0 : static_cast<int>(start - m_clips.begin()));
@@ -183,6 +188,10 @@ void AnimationViewer::close()
     m_clipData.reset();
     m_clips.clear();
     m_poses.clear();
+    m_controllers.clear();
+    m_controller.clear();
+    m_event = -1;
+    m_eventDragStart.reset();
     m_embeddedClips = 0;
     m_clip = -1;
     m_authored.reset();
@@ -224,6 +233,8 @@ void AnimationViewer::frameActor()
 
 void AnimationViewer::selectClip(AssetCache& assets, int index)
 {
+    m_controller.clear();
+    m_event = -1;
     if (index < 0 || index >= static_cast<int>(m_clips.size())) {
         m_clip = -1;
         m_clipData.reset();
@@ -303,6 +314,25 @@ void AnimationViewer::advance(float dt)
 void AnimationViewer::applyTime()
 {
     Animator& animator = m_scene->registry().get<Animator>(m_actor);
+    if (!m_controller.empty()) {
+        // The AnimationSystem plays it; the viewer only starts, stops and scales it
+        if (animator.controller != m_controller || !animator.clip.empty()) {
+            animator.controller = m_controller;
+            animator.clip.clear();
+            animator.resolved = false;
+        }
+        animator.overrides.clear();
+        animator.driven = false;
+        animator.started = true;
+        animator.playing = m_playing;
+        animator.speed = m_speed;
+        return;
+    }
+    if (!animator.controller.empty()) {
+        animator.controller.clear();
+        animator.resolved = false;
+        animator.speed = 1.0f;
+    }
     const std::string ref = m_posing && m_baseBind ? std::string() : clipRef();
     animator.overrides.clear();
     if (m_posing)
@@ -312,6 +342,7 @@ void AnimationViewer::applyTime()
         animator.resolved = false;
     }
     animator.time = m_time;
+    animator.driven = true;
     animator.evaluated = false;
 }
 
@@ -331,6 +362,9 @@ void AnimationViewer::draw(const OverlayContext& context)
     drawJoint();
     drawPopups();
     handleShortcuts();
+    // Posing works on clips: it leaves a controller preview
+    if (m_posing && !m_controller.empty())
+        m_controller.clear();
     if (isOpen() && m_posing && !m_gizmoDragging)
         applyPins();
     if (isOpen())
@@ -610,6 +644,36 @@ void AnimationViewer::drawClips(AssetCache& assets)
     for (std::size_t i = m_embeddedClips; i < m_clips.size(); ++i)
         clipRow(i);
 
+    ImGui::SeparatorText("Controllers");
+    if (ImGui::SmallButton("New##controller")) {
+        std::string error;
+        const std::string folder = assetops::toRef(assetFolder());
+        if (const auto ref = AnimatorPanel::createAsset(folder, m_model, &error)) {
+            m_assetsChanged = true;
+            refreshAssets();
+            previewController(*ref);
+            m_status = "Created " + assetops::displayPath(*ref);
+        } else {
+            m_status = "Can't create a controller: " + error;
+        }
+    }
+    ImGui::SetItemTooltip("An Animator Controller (.animgraph) for this model, next to it");
+    if (!m_controller.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Back to Clips"))
+            previewController({});
+    }
+    if (m_controllers.empty())
+        ImGui::TextDisabled("No controllers for this model yet");
+    for (std::size_t i = 0; i < m_controllers.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i + 20000));
+        if (ImGui::Selectable(clipName(m_controllers[i]).c_str(), m_controllers[i] == m_controller))
+            previewController(m_controllers[i]);
+        ImGui::SetItemTooltip("Play %s here; the Animator window edits it and shows it live",
+                              assetops::displayPath(m_controllers[i]).c_str());
+        ImGui::PopID();
+    }
+
     ImGui::SeparatorText("Poses");
     ImGui::BeginDisabled(m_overrides.empty());
     if (ImGui::SmallButton("Save Pose")) {
@@ -639,6 +703,11 @@ void AnimationViewer::drawClips(AssetCache& assets)
 void AnimationViewer::drawTimeline()
 {
     if (!ImGui::Begin(TimelineWindow)) {
+        ImGui::End();
+        return;
+    }
+    if (!m_controller.empty()) {
+        drawControllerTimeline();
         ImGui::End();
         return;
     }
@@ -697,6 +766,10 @@ void AnimationViewer::drawTimeline()
     ImGui::Text("Frame %d / %d   %.2f / %.2f s   %.0f fps", currentFrame(), last, m_time,
                 m_clipData ? m_clipData->duration : 0.0f, rate);
     ImGui::EndDisabled();
+    if (m_authored)
+        drawEventFields();
+    else if (m_clipData)
+        ImGui::TextDisabled("Events: Duplicate this clip as an .anim to add events to it");
 
     // Scrub bar: frame ticks, in/out range, key ticks of the selected joint, playhead
     const float height = std::max(ImGui::GetContentRegionAvail().y, 40.0f);
@@ -770,6 +843,41 @@ void AnimationViewer::drawTimeline()
         }
     }
 
+    // Events: flags in a lane under the frame numbers
+    const float laneTop = top + 28.0f, laneBottom = top + 44.0f;
+    int hoveredEvent = -1;
+    if (m_authored) {
+        const ImVec2 mouse = ImGui::GetMousePos();
+        for (std::size_t i = 0; i < m_authored->events.size(); ++i) {
+            const AuthoredEvent& e = m_authored->events[i];
+            const float x = frameX(e.frame);
+            const bool selected = static_cast<int>(i) == m_event;
+            const ImU32 color = selected ? SelectedColor : IM_COL32(140, 220, 140, 230);
+            dl->AddLine(ImVec2(x, laneTop), ImVec2(x, bottom), color & IM_COL32(255, 255, 255, 70));
+            dl->AddTriangleFilled(ImVec2(x, laneTop), ImVec2(x + 8.0f, laneTop + 4.0f), ImVec2(x, laneTop + 8.0f), color);
+            dl->AddText(ImVec2(x + 9.0f, laneTop - 2.0f), color, e.name.c_str());
+            if (ImGui::IsItemHovered() && std::abs(mouse.x - x) < 6.0f && mouse.y >= laneTop - 2.0f && mouse.y <= laneBottom)
+                hoveredEvent = static_cast<int>(i);
+        }
+        if (hoveredEvent >= 0) {
+            const AuthoredEvent& e = m_authored->events[static_cast<std::size_t>(hoveredEvent)];
+            ImGui::SetTooltip("%s  (frame %.1f, value %.2f)\nDrag to move, right click to delete", e.name.c_str(), e.frame,
+                              e.value);
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            m_eventMenuFrame = xFrame(mouse.x);
+            m_event = hoveredEvent;
+            ImGui::OpenPopup("##eventMenu");
+        }
+    }
+    if (ImGui::BeginPopup("##eventMenu")) {
+        if (m_authored && ImGui::MenuItem("Add Event Here"))
+            addEvent(m_eventMenuFrame);
+        if (m_authored && m_event >= 0 && ImGui::MenuItem("Delete Event", "Del"))
+            deleteEvent();
+        ImGui::EndPopup();
+    }
+
     auto handle = [&](int frame, ImU32 color) {
         const float x = frameX(static_cast<float>(frame));
         dl->AddTriangleFilled(ImVec2(x - 5.0f, top), ImVec2(x + 5.0f, top), ImVec2(x, top + 8.0f), color);
@@ -783,7 +891,11 @@ void AnimationViewer::drawTimeline()
     if (m_clipData && ImGui::IsItemActivated()) {
         const ImVec2 mouse = ImGui::GetMousePos();
         const bool nearTop = mouse.y < top + 12.0f;
-        if (nearTop && std::abs(mouse.x - frameX(static_cast<float>(m_in))) < 6.0f)
+        if (hoveredEvent >= 0) {
+            m_timelineDrag = Drag::Event;
+            m_event = hoveredEvent;
+            m_eventDragStart = state();
+        } else if (nearTop && std::abs(mouse.x - frameX(static_cast<float>(m_in))) < 6.0f)
             m_timelineDrag = Drag::In;
         else if (nearTop && std::abs(mouse.x - frameX(static_cast<float>(m_out))) < 6.0f)
             m_timelineDrag = Drag::Out;
@@ -795,15 +907,158 @@ void AnimationViewer::drawTimeline()
         if (m_timelineDrag == Drag::Playhead) {
             m_playing = false;
             m_time = frameTime(frame);
+        } else if (m_timelineDrag == Drag::Event) {
+            if (m_authored && m_event >= 0 && m_event < static_cast<int>(m_authored->events.size()))
+                m_authored->events[static_cast<std::size_t>(m_event)].frame = static_cast<float>(frame);
         } else if (m_timelineDrag == Drag::In) {
             m_in = std::min(frame, m_out);
         } else {
             m_out = std::max(frame, m_in);
         }
     } else {
+        if (m_timelineDrag == Drag::Event && m_eventDragStart && m_authored && m_event >= 0 &&
+            m_event < static_cast<int>(m_authored->events.size())) {
+            // Sorted again, the moved event keeps its selection
+            const AuthoredEvent moved = m_authored->events[static_cast<std::size_t>(m_event)];
+            const std::vector<AuthoredEvent>& before = m_eventDragStart->clip->events;
+            const bool changed = static_cast<std::size_t>(m_event) >= before.size() ||
+                                 before[static_cast<std::size_t>(m_event)].frame != moved.frame;
+            sortEvents(m_authored->events);
+            for (std::size_t i = 0; i < m_authored->events.size(); ++i) {
+                if (m_authored->events[i].frame == moved.frame && m_authored->events[i].name == moved.name)
+                    m_event = static_cast<int>(i);
+            }
+            if (changed) {
+                commitAuthored();
+                record("Move Event", std::move(*m_eventDragStart));
+            }
+        }
+        m_eventDragStart.reset();
         m_timelineDrag = Drag::None;
     }
     ImGui::End();
+}
+
+// The selected event's name and value, and Add at the playhead
+void AnimationViewer::drawEventFields()
+{
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Events");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Add at Playhead"))
+        addEvent(currentFrame());
+    ImGui::SetItemTooltip("Scripts get an AnimationEvent when a playing clip passes it (Play mode)");
+    if (m_event < 0 || m_event >= static_cast<int>(m_authored->events.size())) {
+        m_event = -1;
+        ImGui::SameLine();
+        ImGui::TextDisabled("Click a flag to edit it");
+        return;
+    }
+    AuthoredEvent& e = m_authored->events[static_cast<std::size_t>(m_event)];
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    if (ImGui::GetActiveID() != ImGui::GetID("Name##event"))
+        std::snprintf(m_eventName, sizeof(m_eventName), "%s", e.name.c_str());
+    if (ImGui::InputText("Name##event", m_eventName, sizeof(m_eventName), ImGuiInputTextFlags_EnterReturnsTrue) &&
+        m_eventName[0] && e.name != m_eventName) {
+        PoserState before = state();
+        e.name = m_eventName;
+        commitAuthored();
+        record("Rename Event", std::move(before));
+    }
+    ImGui::SetItemTooltip("Enter applies. Listeners compare NamedEvent::hash(\"%s\")", e.name.c_str());
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70.0f);
+    float value = e.value;
+    if (ImGui::DragFloat("Value##event", &value, 0.01f, 0.0f, 0.0f, "%.2f"))
+        e.value = value;
+    if (ImGui::IsItemActivated())
+        m_eventDragStart = state();
+    if (ImGui::IsItemDeactivatedAfterEdit() && m_eventDragStart) {
+        PoserState before = std::move(*m_eventDragStart);
+        m_eventDragStart.reset();
+        commitAuthored();
+        record("Event Value", std::move(before));
+    }
+    ImGui::SameLine();
+    ImGui::Text("frame %.0f", e.frame);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Delete##event"))
+        deleteEvent();
+}
+
+void AnimationViewer::addEvent(int frame)
+{
+    if (!m_authored)
+        return;
+    PoserState before = state();
+    AuthoredEvent e;
+    e.frame = static_cast<float>(std::clamp(frame, 0, lastFrame()));
+    e.name = "Event";
+    m_authored->events.push_back(e);
+    sortEvents(m_authored->events);
+    for (std::size_t i = 0; i < m_authored->events.size(); ++i) {
+        if (m_authored->events[i].frame == e.frame && m_authored->events[i].name == e.name)
+            m_event = static_cast<int>(i);
+    }
+    commitAuthored();
+    record("Add Event", std::move(before));
+}
+
+void AnimationViewer::deleteEvent()
+{
+    if (!m_authored || m_event < 0 || m_event >= static_cast<int>(m_authored->events.size()))
+        return;
+    PoserState before = state();
+    m_authored->events.erase(m_authored->events.begin() + m_event);
+    m_event = -1;
+    commitAuthored();
+    record("Delete Event", std::move(before));
+}
+
+// A controller plays: which state each layer is in, how far, and the transitions
+void AnimationViewer::drawControllerTimeline()
+{
+    if (ImGui::Button(m_playing ? "Pause" : "Play", ImVec2(ImGui::CalcTextSize("Pause").x + ImGui::GetStyle().FramePadding.x * 2.0f, 0.0f)))
+        m_playing = !m_playing;
+    ImGui::SetItemTooltip("Space");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80.0f);
+    ImGui::DragFloat("Speed", &m_speed, 0.01f, 0.0f, 4.0f, "%.2fx");
+    ImGui::SameLine();
+    if (ImGui::Button("Restart")) {
+        if (Animator* animator = actorAnimator()) {
+            resetGraph(animator->graph);
+            animator->evaluated = false;
+        }
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Controller %s: parameters are in the Animator window", clipName(m_controller).c_str());
+    const Animator* animator = actorAnimator();
+    if (!animator || !animator->graph.graph || !animator->graph.graph->source) {
+        ImGui::TextDisabled("Can't load the controller, or it has no states");
+        return;
+    }
+    const AnimGraph& graph = *animator->graph.graph->source;
+    for (std::size_t li = 0; li < graph.layers.size() && li < animator->graph.layers.size(); ++li) {
+        const AnimLayer& layer = graph.layers[li];
+        const AnimLayerState& live = animator->graph.layers[li];
+        auto name = [&](int s) {
+            return s >= 0 && static_cast<std::size_t>(s) < layer.states.size() ? layer.states[static_cast<std::size_t>(s)].name
+                                                                               : std::string("(frozen pose)");
+        };
+        const float t = live.next >= 0 ? live.nextTime : live.time;
+        const float pass = t - std::floor(t);
+        char overlay[160];
+        if (live.next >= 0)
+            std::snprintf(overlay, sizeof(overlay), "%s -> %s  %.0f%%", name(live.state).c_str(), name(live.next).c_str(),
+                          live.blend() * 100.0f);
+        else
+            std::snprintf(overlay, sizeof(overlay), "%s  %.2f", name(live.state).c_str(), t);
+        ImGui::TextUnformatted(layer.name.c_str());
+        ImGui::SameLine(140.0f);
+        ImGui::ProgressBar(live.next >= 0 ? live.blend() : pass, ImVec2(-1.0f, 0.0f), overlay);
+    }
 }
 
 void AnimationViewer::drawSkeleton()
@@ -1096,7 +1351,7 @@ void AnimationViewer::drawPopups()
 
 void AnimationViewer::handleShortcuts()
 {
-    if (ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
+    if (m_shortcutsBlocked || ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
         ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) || m_gizmoDragging)
         return;
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal)) {
@@ -1126,6 +1381,15 @@ void AnimationViewer::handleShortcuts()
         keyPose();
     if (ImGui::IsKeyPressed(ImGuiKey_F, false))
         frameActor();
+    if (!m_controller.empty()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false))
+            m_playing = !m_playing;
+        return;
+    }
+    if (m_event >= 0 && m_authored && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        deleteEvent();
+        return;
+    }
     if (!m_clipData)
         return;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
@@ -1783,6 +2047,47 @@ void AnimationViewer::refreshAssets()
     }
     const auto it = std::find(m_clips.begin(), m_clips.end(), selected);
     m_clip = it == m_clips.end() ? (selected.empty() ? m_clip : -1) : static_cast<int>(it - m_clips.begin());
+
+    // Controllers made for this model, or another one with the same skeleton
+    m_controllers.clear();
+    for (const std::string& ref : assetops::findAssets(AssetKind::AnimGraph)) {
+        const auto text = assetops::readText(assetops::fromRef(ref));
+        const std::optional<AnimGraph> graph = text ? loadAnimGraphText(*text) : std::nullopt;
+        if (!graph)
+            continue;
+        bool match = graph->model == m_model;
+        if (!match && !graph->model.empty() && m_assets) {
+            const auto skeleton = m_assets->skeleton(graph->model);
+            match = skeleton && skeletonHash(*skeleton) == m_skeletonHash;
+        }
+        if (match)
+            m_controllers.push_back(ref);
+    }
+}
+
+void AnimationViewer::previewController(const std::string& ref)
+{
+    if (!isOpen())
+        return;
+    m_controller = ref;
+    m_event = -1;
+    if (!ref.empty()) {
+        m_posing = false;
+        m_playing = true;
+        if (std::find(m_controllers.begin(), m_controllers.end(), ref) == m_controllers.end())
+            m_controllers.push_back(ref);
+    }
+}
+
+Animator* AnimationViewer::actorAnimator()
+{
+    return isOpen() ? m_scene->registry().try_get<Animator>(m_actor) : nullptr;
+}
+
+unsigned int AnimationViewer::timelineDock() const
+{
+    const ImGuiWindow* window = ImGui::FindWindowByName(TimelineWindow);
+    return window ? window->DockId : 0;
 }
 
 std::string AnimationViewer::assetFolder() const

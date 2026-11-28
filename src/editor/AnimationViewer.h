@@ -23,6 +23,7 @@ struct ImDrawList;
 class ComponentRegistry;
 class Renderer;
 class Scene;
+struct Animator;
 struct ClipData;
 struct OverlayContext;
 struct SkeletonData;
@@ -82,8 +83,21 @@ private:
         Playhead,
         In,
         Out,
+        Event,
     };
     Drag m_timelineDrag = Drag::None;
+
+    // Controller preview: an .animgraph made for this skeleton plays on the actor through the
+    // AnimationSystem (the viewer's clock doesn't drive it); the Animator window shows it live
+    std::string m_controller;
+    std::vector<std::string> m_controllers;  // refs made for this model's skeleton
+
+    // Events of the selected .anim, edited on the timeline
+    int m_event = -1;
+    std::optional<PoserState> m_eventDragStart;
+    char m_eventName[64] = {};
+    int m_eventMenuFrame = 0;  // where the timeline's context menu was opened
+    bool m_shortcutsBlocked = false;
 
     // Poser
     bool m_posing = false;
@@ -205,6 +219,10 @@ private:
     void handleCamera();
     void drawClips(AssetCache& assets);
     void drawTimeline();
+    void drawControllerTimeline();
+    void drawEventFields();
+    void addEvent(int frame);
+    void deleteEvent();
     void drawSkeleton();
     void drawJointTree(int joint);
     void drawJoint();
@@ -273,6 +291,17 @@ public:
     // After the viewer's scene is synced: the viewport's image
     void render(const OverlayContext& context);
     void release();
+
+    // Plays an .animgraph made for this skeleton on the actor; "" goes back to the clips
+    void previewController(const std::string& ref);
+    const std::string& controller() const { return m_controller; }
+    const std::string& model() const { return m_model; }
+    // The actor's Animator; nullptr when closed
+    Animator* actorAnimator();
+    // Dock node of the Timeline window (0 before it exists), for windows docked with it
+    unsigned int timelineDock() const;
+    // Another window has the keyboard: Space, arrows, F and Escape don't apply here
+    void setShortcutsBlocked(bool blocked) { m_shortcutsBlocked = blocked; }
 
     bool takeCloseRequest() { return std::exchange(m_closeRequested, false); }
     // Files were created or deleted, so the Project view should refresh

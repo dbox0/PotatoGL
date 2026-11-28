@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/anim/AnimGraphPlayer.h"
 #include "engine/anim/Clip.h"
 #include "engine/anim/Pose.h"
 #include "engine/anim/Skeleton.h"
@@ -9,10 +10,12 @@
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -129,25 +132,101 @@ struct SkinnedMeshRenderer
     bool posed = false;              // jointModel isn't the bind pose
 };
 
-// Plays a clip on the SkinnedMeshRenderer of its own entity
+enum class RootMotion : std::uint8_t
+{
+    Off,     // the clip's root translation stays in the pose
+    Apply,   // taken out of the pose (horizontally) and moves the Transform, in Play mode
+    Manual,  // taken out of the pose; Animator::deltaPosition says how far, the script moves
+};
+
+enum class AnimatorCulling : std::uint8_t
+{
+    AlwaysAnimate,
+    CullUpdate,  // out of the game camera's view: state machines run, no pose is evaluated
+};
+
+// Two-bone IK goals applied after the pose, on humanoid rigs (detectHumanoid)
+enum class IkGoal : std::uint8_t
+{
+    LeftFoot,
+    RightFoot,
+    LeftHand,
+    RightHand,
+};
+inline constexpr std::size_t IkGoalCount = 4;
+
+struct IkTarget
+{
+    glm::vec3 position{0.0f};  // world space
+    float weight = 0.0f;       // 0: off
+    glm::vec3 hint{0.0f};      // world space, where the knee / elbow points
+    float hintWeight = 0.0f;   // 0: bends the way the pose already does
+};
+
+// Animates the SkinnedMeshRenderer of its own entity: an Animator Controller (.animgraph)
+// state machine when controller is set, else a single clip. Scripts drive controllers
+// through parameters, like Unity:
+//   Animator& anim = ctx.get<Animator>();
+//   anim.setFloat("Speed", speed);
+//   anim.setTrigger("Jump");
+//   if (anim.isInState("Attack")) ...
+// Names are hashed per call (a few ns); parameters a script sets before the controller is
+// loaded are kept until it is.
 struct Animator
 {
-    std::string clip;  // "assets/Fox.glb#Run"
+    std::string controller;  // "assets/Characters/Robot.animgraph"
+    std::string clip;        // "assets/Fox.glb#Run"; without a controller
     float speed = 1.0f;
     bool loop = true;
     bool playOnStart = true;
+    RootMotion rootMotion = RootMotion::Off;
+    AnimatorCulling culling = AnimatorCulling::CullUpdate;
 
+    // --- Controller parameters and states ---
+    void setFloat(std::string_view name, float value);
+    void setInt(std::string_view name, int value);
+    void setBool(std::string_view name, bool value);
+    void setTrigger(std::string_view name);
+    void resetTrigger(std::string_view name);
+    float getFloat(std::string_view name) const;
+    int getInt(std::string_view name) const;
+    bool getBool(std::string_view name) const;
+    // Jumps to the state at once / blends to it over duration seconds
+    void play(std::string_view state, int layer = 0, float normalizedTime = 0.0f);
+    void crossFade(std::string_view state, float duration, int layer = 0);
+    bool isInState(std::string_view state, int layer = 0) const;
+    bool isInTransition(int layer = 0) const;
+    // Of the current state (the one being entered during a transition); 1 per pass of its motion
+    float normalizedTime(int layer = 0) const;
+    // "" before the controller is loaded
+    std::string_view currentState(int layer = 0) const;
+    void setLayerWeight(int layer, float weight);
+    float layerWeight(int layer) const;
+    int layerCount() const;
+    void setIkGoal(IkGoal goal, const glm::vec3& worldPosition, float weight);
+    void setIkHint(IkGoal goal, const glm::vec3& worldPosition, float weight);
+
+    // Root motion of the last update, in the parent's space of the Transform (RootMotion::Manual)
+    glm::vec3 deltaPosition{0.0f};
+    std::array<IkTarget, IkGoalCount> ik{};
+    bool visible = true;  // in the game camera's view at the last update
+
+    // --- Runtime, never saved ---
     bool playing = false;  // gameplay may start and stop it
-    float time = 0.0f;
+    float time = 0.0f;     // single clip, seconds
     bool started = false;  // playOnStart was applied
-    bool resolved = false; // clip looked up since it last changed
+    bool resolved = false; // clip / controller looked up since it last changed
     bool evaluated = false;
-    std::uint64_t clipVersion = 0;  // AssetCache::clipVersion() when the clip was resolved
+    bool driven = false;   // time is set from outside every frame (Animation Viewer): evaluated, never advanced
+    std::uint64_t clipVersion = 0;  // AssetCache::animVersion() when resolved
     std::shared_ptr<const ClipData> clipData;
-    // Local transforms put over the sampled pose (the Animation Viewer's Poser); never saved
+    std::shared_ptr<const ClipBinding> clipBinding;
+    int rootJoint = -1;  // of the single clip's root motion
+    AnimGraphInstance graph;
+    float lodTime = 0.0f;  // time saved up while a far Animator skips updates
+    // Local transforms put over the sampled pose (the Animation Viewer's Poser)
     std::vector<std::pair<int, JointTrs>> overrides;
     const SkeletonData* boundTo = nullptr;
-    std::vector<std::int16_t> binding;
     Pose pose;
 };
 
@@ -172,7 +251,6 @@ struct Collider
 
 struct Rigidbody{};
 struct CharacterController{};
-struct AnimatorStateMachine{};
 
 struct AudioListener{};
 struct AudioSource{};

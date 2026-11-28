@@ -1,5 +1,7 @@
 #include "DebugPanel.h"
 
+#include "engine/anim/AnimationSystem.h"
+
 #include "engine/app/CameraController.h"
 #include "engine/app/Overlay.h"
 #include "engine/render/Renderer.h"
@@ -91,6 +93,19 @@ void DebugPanel::draw(const OverlayContext& context)
             ImGui::SliderFloat("Shadow distance", &shadows.distance, 5.0f, 100.0f, "%.0f m");
         }
 
+        if (ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const AnimationStats& stats = animationStats();
+            ImGui::Text("Animators %d   posed %d", stats.animators, stats.evaluated);
+            ImGui::Text("Culled %d   LOD skipped %d", stats.culled, stats.skipped);
+            ImGui::SetItemTooltip("Play mode: out of the game camera's view, and far ones updating every 2nd / 4th frame");
+            AnimationSettings& settings = animationSettings();
+            ImGui::Checkbox("Level of Detail", &settings.lod);
+            ImGui::BeginDisabled(!settings.lod);
+            ImGui::DragFloat("Half Rate Below", &settings.halfRateBelow, 0.001f, 0.0f, 1.0f, "%.3f");
+            ImGui::SetItemTooltip("Size on screen (radius over half the view height) under which an Animator updates every 2nd frame");
+            ImGui::DragFloat("Quarter Rate Below", &settings.quarterRateBelow, 0.001f, 0.0f, 1.0f, "%.3f");
+            ImGui::EndDisabled();
+        }
         if (ImGui::CollapsingHeader("UI", ImGuiTreeNodeFlags_DefaultOpen)) {
             const UIRenderer::Stats ui = context.ui.frameStats();
             ImGui::Text("%zu vertices, %zu batches", ui.vertices, ui.batches);

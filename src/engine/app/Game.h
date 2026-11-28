@@ -21,5 +21,7 @@ public:
 
     virtual bool init(const GameContext& context) = 0;
     virtual void update(const GameContext& context, float dt) = 0;
+    // After the frame's animation, before world transforms are computed
+    virtual void lateUpdate(const GameContext&, float) {}
     virtual void shutdown(const GameContext& context) = 0;
 };

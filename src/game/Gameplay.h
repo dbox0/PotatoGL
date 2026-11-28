@@ -8,7 +8,6 @@
 class Gameplay final : public Game
 {
 private:
-    static constexpr float FixedStep = 1.0f / 60.0f;
     float m_accumulator = 0.0f;
     std::unique_ptr<ScriptRunner> m_scripts;
 
@@ -17,5 +16,6 @@ private:
 public:
     bool init(const GameContext& context) override;
     void update(const GameContext& context, float dt) override;
+    void lateUpdate(const GameContext& context, float dt) override;
     void shutdown(const GameContext& context) override;
 };
