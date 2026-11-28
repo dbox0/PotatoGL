@@ -1,9 +1,8 @@
 #include "PlayerHealth.h"
 
-#include "game/Events.h"
+#include "Events.h"
 
-#include "engine/script/ScriptRegistry.h"
-#include "engine/script/ScriptRunner.h"
+#include <Potato/Script.h>
 
 #include <algorithm>
 

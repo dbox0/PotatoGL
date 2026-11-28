@@ -6,7 +6,7 @@ Gameplay code comes in two forms. Both use the same registry.
 | --- | --- | --- |
 | Use for | Logic on specific objects | Behaviour shared by many entities |
 | Written as | Struct with hook methods | Component struct + free function |
-| Lives in | `assets/` (made in the editor) or `src/game/scripts/` | `src/game/` |
+| Lives in | The project's `assets/` (made in the editor) or its sources | The game's sources (Sandbox: `samples/Sandbox/src/`) |
 | Cost | One loop per script type and hook | One loop over the components it needs |
 | Feels like | Unity `MonoBehaviour` | ECS / Unity DOTS |
 
@@ -42,7 +42,7 @@ class, no virtual functions. One include gives you everything:
 // assets/Scripts/Bobber.h
 #pragma once
 
-#include "engine/script/Script.h"
+#include <Potato/Script.h>
 
 struct Bobber
 {
@@ -83,12 +83,12 @@ void Bobber::onUpdate(ScriptContext& ctx)
 }
 ```
 
-`engine/script/Script.h` brings in `ScriptContext`, `GameObject`, `Transform`, the
-built-in components, `Input`, `REGISTER_SCRIPT`, `Time` and `Math` (`potato::Math`:
+`<Potato/Script.h>` brings in `ScriptContext`, `GameObject`, `Transform`, the
+built-in components, `Input`, `AnimationEvent`, `REGISTER_SCRIPT`, `Time` and `Math` (`potato::Math`:
 `Math::Vec3`, `Math::lerp`, `Math::DegToRad`, ...).
 
 `REGISTER_SCRIPT(Bobber)` registers the script at startup under its type name. It goes
-in the `.cpp`, once. The `game` library is an `OBJECT` library on purpose: in a static
+in the `.cpp`, once. `potato_add_game` compiles game code as an `OBJECT` library on purpose: in a static
 library the linker would drop the registrar, since nothing references it.
 
 ## Hooks
@@ -267,7 +267,7 @@ has keyboard focus, so click the Game view first.
 | `pointerOverUi` | The pointer is over UI; ignore gameplay clicks while it's set |
 
 There's no key-pressed edge yet. Keep the last state in a member, like `PlayerHealth`
-does with `wasDown` (`src/game/scripts/PlayerHealth.cpp`).
+does with `wasDown` (`samples/Sandbox/src/scripts/PlayerHealth.cpp`).
 
 ## More on ScriptContext
 
@@ -353,10 +353,10 @@ other.addComponent<Bobber>();
 Shared behaviour is a component plus a free function:
 
 ```cpp
-// src/game/Components.h
+// samples/Sandbox/src/Components.h
 struct Bob { float height = 0.5f, speed = 2.0f; };
 
-// src/game/Systems.cpp
+// samples/Sandbox/src/Systems.cpp
 void bobSystem(entt::registry& registry, float dt)
 {
     for (auto [e, transform, bob] : registry.view<Transform, Bob>(entt::exclude<Disabled>).each()) {
@@ -365,9 +365,9 @@ void bobSystem(entt::registry& registry, float dt)
 }
 ```
 
-Call it from `Gameplay::fixedUpdate` (`src/game/Gameplay.cpp`) in the order you want,
-and register the component in `registerGameComponents` (`src/game/Components.cpp`) to
-edit it in the Inspector:
+Call it from your `potato::Game`'s `fixedUpdate` (Sandbox: `samples/Sandbox/src/Gameplay.cpp`)
+in the order you want, and register the component in its `init` (Sandbox:
+`registerGameComponents` in `Components.cpp`) to edit it in the Inspector:
 
 ```cpp
 components.add<Bob>("Bob").field<&Bob::height>("height", 0.01f);

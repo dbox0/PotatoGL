@@ -2,7 +2,7 @@
 
 // Everything a script needs, in one include:
 //
-//   #include "engine/script/Script.h"
+//   #include <Potato/Script.h>
 //
 //   struct Spinner
 //   {
@@ -16,6 +16,7 @@
 //   };
 //   REGISTER_SCRIPT(Spinner);  // in the .cpp
 
+#include "engine/anim/AnimationSystem.h"
 #include "engine/core/Input.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Components.h"

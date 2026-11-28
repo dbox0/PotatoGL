@@ -142,7 +142,7 @@ std::optional<fs::path> createScript(const fs::path& dir, const std::string& nam
     };
     const std::string headerText = fill(R"(#pragma once
 
-#include "engine/script/Script.h"
+#include <Potato/Script.h>
 
 // Add it to an object from the Inspector: Add Script > $NAME
 struct $NAME

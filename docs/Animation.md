@@ -45,7 +45,7 @@ Example: `assets/Characters/RobotExpressive.animgraph`. It has these states:
 - `Dance` on a bool.
 - A masked `Upper Body` layer that plays `Wave` over whatever the legs do.
 
-`CharacterAnimation` (`src/game/scripts`) drives it with the arrow keys:
+`CharacterAnimation` (`samples/Sandbox/src/scripts`) drives it with the arrow keys:
 
 | Key | Does |
 | --- | --- |

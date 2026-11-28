@@ -4,18 +4,67 @@
 
 #include <filesystem>
 
-std::string resourcePath(std::string_view relative)
+static std::string withSlash(std::string dir)
 {
-    static const std::string base = [] {
-#ifdef DEV_RESOURCE_DIR
-        std::error_code ec;
-        if (std::filesystem::is_directory(DEV_RESOURCE_DIR, ec))
-            return std::string(DEV_RESOURCE_DIR);
-#endif
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir += '/';
+    return dir;
+}
+
+static const std::string& executableDir()
+{
+    static const std::string dir = [] {
         const char* path = SDL_GetBasePath();
         return path ? std::string(path) : std::string();
     }();
-    return base + std::string(relative);
+    return dir;
+}
+
+static std::string& projectRoot()
+{
+    static std::string root = executableDir();
+    return root;
+}
+
+void setProjectDir(std::string dir)
+{
+    std::error_code ec;
+    projectRoot() = !dir.empty() && std::filesystem::is_directory(dir, ec) ? withSlash(std::move(dir)) : executableDir();
+}
+
+const std::string& projectDir()
+{
+    return projectRoot();
+}
+
+const std::string& engineDir()
+{
+    static const std::string root = [] {
+#ifdef POTATO_ENGINE_DIR
+        std::error_code ec;
+        if (std::filesystem::is_directory(POTATO_ENGINE_DIR, ec))
+            return withSlash(POTATO_ENGINE_DIR);
+#endif
+        return executableDir();
+    }();
+    return root;
+}
+
+std::string resourcePath(std::string_view relative)
+{
+    std::string path = projectRoot() + std::string(relative);
+    if (engineDir() == projectRoot())
+        return path;
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec))
+        return path;
+    std::string builtin = engineDir() + std::string(relative);
+    return std::filesystem::exists(builtin, ec) ? builtin : path;
+}
+
+std::string enginePath(std::string_view relative)
+{
+    return engineDir() + std::string(relative);
 }
 
 std::string directoryOf(const std::string& path)

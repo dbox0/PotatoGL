@@ -1,8 +1,6 @@
 #include "CharacterAnimation.h"
 
-#include "engine/anim/AnimationSystem.h"
-#include "engine/script/ScriptRegistry.h"
-#include "engine/script/ScriptRunner.h"
+#include <Potato/Script.h>
 
 #include <glm/gtc/quaternion.hpp>
 

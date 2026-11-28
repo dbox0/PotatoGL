@@ -4,13 +4,17 @@
 #include "engine/core/EngineTime.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
+#include "engine/core/Paths.h"
 #include "engine/scene/ComponentReflection.h"
+#include "engine/scene/Prefab.h"
+#include "engine/scene/SceneSerializer.h"
 #include "engine/ui/UiComponents.h"
 #include "engine/ui/UiLayout.h"
 #include "engine/ui/UiReflection.h"
 
 #include <glad/gl.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <utility>
@@ -30,6 +34,7 @@ App::~App()
     if (m_game && m_renderer)
         m_game->shutdown(gameContext());
     m_game.reset();
+    m_scripts.reset();
     if (m_overlay)
         m_overlay->shutdown();  // GL objects must die before the context
     m_assets.releaseTextures();
@@ -42,8 +47,9 @@ App::~App()
     SDL_Quit();
 }
 
-bool App::init(const char* title, int width, int height)
+bool App::init(const ProjectConfig& project)
 {
+    setProjectDir(project.projectDir);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "Failed to init SDL: %s\n", SDL_GetError());
         return false;
@@ -59,7 +65,7 @@ bool App::init(const char* title, int width, int height)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #endif
 
-    m_window = SDL_CreateWindow(title, width, height,
+    m_window = SDL_CreateWindow(project.name.c_str(), project.width, project.height,
                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!m_window) {
         std::fprintf(stderr, "Failed to create window: %s\n", SDL_GetError());
@@ -112,8 +118,57 @@ bool App::init(const char* title, int width, int height)
     registerUiComponents(m_components);
     if (m_game && !m_game->init(gameContext()))
         return false;
+    m_scripts = std::make_unique<ScriptRunner>(m_scene, m_components);
+    m_scripts->registerAll();
+    loadStartupScene(project.startupScene);
+
+    m_camera.getTransform().setPos({0.0f, 12.0f, 22.0f});
+    m_camera.getTransform().lookAt({0.0f, 0.0f, 0.0f});
     m_controller.syncFrom(m_camera);
     return true;
+}
+
+void App::loadStartupScene(const std::string& scene)
+{
+    if (scene.empty())
+        return;
+    const std::string path = resourcePath(scene);
+    std::string error;
+    if (!loadSceneFile(m_scene, m_components, path, &error)) {
+        std::printf("No scene loaded (%s), building the default one\n", error.c_str());
+        if (m_game)
+            m_game->buildDefaultScene(gameContext());
+        m_scene.setPath(path);
+    }
+    refreshPrefabInstances(m_scene, m_components);
+}
+
+// Fixed steps run at Time::fixedDeltaTime() (60 Hz by default) regardless of frame rate.
+// dt is Time::deltaTime(), already clamped, so a long stall can't trigger a burst of steps.
+void App::updateGameplay(float dt)
+{
+    const GameContext context = gameContext();
+    m_scripts->update(dt);
+    if (m_game)
+        m_game->update(context, dt);
+
+    const float step = potato::Time::fixedDeltaTime();
+    m_fixedAccumulator = std::min(m_fixedAccumulator + dt, potato::Time::maximumDeltaTime());
+    while (m_fixedAccumulator >= step) {
+        engineTime::FixedStepScope fixedStep;
+        if (m_game)
+            m_game->fixedUpdate(context, step);
+        m_scripts->fixedUpdate(step);
+        m_scene.destroyDead();
+        m_fixedAccumulator -= step;
+    }
+}
+
+void App::lateUpdateGameplay(float dt)
+{
+    m_scripts->lateUpdate(dt);
+    if (m_game)
+        m_game->lateUpdate(gameContext(), dt);
 }
 
 Scene& App::activeScene()
@@ -381,12 +436,12 @@ void App::run()
             uiInputSystem(m_scene, input, dt);
         }
         // Like Unity: Update, then animation, then LateUpdate, which sees this frame's poses
-        if (m_game && m_playMode == PlayMode::Play)
-            m_game->update(gameContext(), gameDt);
+        if (m_playMode == PlayMode::Play)
+            updateGameplay(gameDt);
         Scene& scene = activeScene();
         updateAnimators(scene, gameDt);
-        if (m_game && m_playMode == PlayMode::Play)
-            m_game->lateUpdate(gameContext(), gameDt);
+        if (m_playMode == PlayMode::Play)
+            lateUpdateGameplay(gameDt);
         m_scene.registry().ctx().get<EventBus>().flush();
         if (m_playMode != PlayMode::Paused)
             m_uiBars.update(m_scene, dt, m_playMode == PlayMode::Play);

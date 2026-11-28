@@ -4,6 +4,7 @@
 #include "engine/scene/Transform.h"
 
 #include <random>
+#include <vector>
 
 Scene::Scene()
 {
@@ -140,6 +141,20 @@ entt::entity Scene::createGameObject(std::string name, entt::entity parent, std:
     m_registry.emplace<Relationship>(e);
     link(e, parent == entt::null ? m_root : parent, index);
     return e;
+}
+
+void Scene::destroyDead()
+{
+    auto dead = m_registry.view<Dead>();
+    if (dead.begin() == dead.end())
+        return;
+
+    // Destroying a parent also destroys its children, which may be in this list too
+    std::vector<entt::entity> toDestroy(dead.begin(), dead.end());
+    for (const entt::entity e : toDestroy) {
+        if (m_registry.valid(e))
+            destroyRecursive(e);
+    }
 }
 
 void Scene::destroyRecursive(entt::entity e)

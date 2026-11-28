@@ -1,17 +1,18 @@
 cmake_minimum_required(VERSION 3.24)
-project(renderer LANGUAGES C CXX)
+project(Potato LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
 include(FetchContent)
 
-option(BUILD_EDITOR "Build the ImGui editor overlay" ON)
+option(POTATO_BUILD_EDITOR "Build the ImGui editor; games open it on their project" ON)
+option(POTATO_BUILD_SAMPLES "Build the sample games in samples/" ${PROJECT_IS_TOP_LEVEL})
 
 # SDL3 and glm use an installed package if found, otherwise they are downloaded.
 # A downloaded SDL3 is built static so no DLL has to sit next to the executable.
@@ -66,8 +67,9 @@ FetchContent_MakeAvailable(SDL3 glm cgltf ufbx stb EnTT json)
 # LTO for optimized builds, so script hooks inline into the runner's loops across files.
 # Set after the dependencies so only targets defined below get it.
 include(CheckIPOSupported)
-check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR LANGUAGES C CXX)
-if(IPO_SUPPORTED)
+check_ipo_supported(RESULT POTATO_IPO_SUPPORTED OUTPUT IPO_ERROR LANGUAGES C CXX)
+set(POTATO_IPO_SUPPORTED ${POTATO_IPO_SUPPORTED} CACHE INTERNAL "")
+if(POTATO_IPO_SUPPORTED)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
 endif()
@@ -88,6 +90,8 @@ target_include_directories(stb_image SYSTEM PUBLIC ${stb_SOURCE_DIR})
 
 
 set(WARNING_FLAGS "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/W4;/permissive-,-Wall;-Wextra;-Wpedantic>")
+set(POTATO_WARNING_FLAGS "${WARNING_FLAGS}" CACHE INTERNAL "")
+set(POTATO_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "")
 
 # Public SDK headers for user scripts: #include <Potato/Math.h>
 add_library(PotatoMath INTERFACE
@@ -109,7 +113,10 @@ target_include_directories(PotatoCore INTERFACE src/potato)
 target_compile_features(PotatoCore INTERFACE cxx_std_20)
 
 # Everything except the editor; must never link imgui
-add_library(engine STATIC
+add_library(PotatoEngine STATIC
+        src/potato/Potato/Game.h
+        src/potato/Potato/Potato.h
+        src/potato/Potato/Script.h
         src/engine/anim/AnimAsset.cpp
         src/engine/anim/AnimAsset.h
         src/engine/anim/AnimGraph.cpp
@@ -131,6 +138,7 @@ add_library(engine STATIC
         src/engine/app/Game.h
         src/engine/app/Overlay.h
         src/engine/app/PlayMode.h
+        src/engine/app/ProjectConfig.h
         src/engine/assets/AssetCache.cpp
         src/engine/assets/AssetCache.h
         src/engine/assets/AssetTypes.cpp
@@ -204,7 +212,6 @@ add_library(engine STATIC
         src/engine/scene/Transform.cpp
         src/engine/scene/Transform.h
         src/engine/script/GameObject.h
-        src/engine/script/Script.h
         src/engine/script/ScriptContext.h
         src/engine/script/ScriptRegistry.h
         src/engine/script/ScriptRunner.cpp
@@ -223,14 +230,16 @@ add_library(engine STATIC
         src/engine/ui/UiSystems.h
         src/engine/ui/UiText.cpp
         src/engine/ui/UiText.h)
-target_include_directories(engine PUBLIC src)
-target_link_libraries(engine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
-# Debug and editor builds read the source tree, so shader edits hot reload and the editor's
-# Project view edits the real assets, not the copy next to the executable
-target_compile_definitions(engine PRIVATE "$<$<OR:$<CONFIG:Debug>,$<BOOL:${BUILD_EDITOR}>>:DEV_RESOURCE_DIR=\"${CMAKE_SOURCE_DIR}/\">")
-target_compile_options(engine PRIVATE ${WARNING_FLAGS})
+add_library(Potato::Engine ALIAS PotatoEngine)
+target_include_directories(PotatoEngine PUBLIC src src/potato)
+target_link_libraries(PotatoEngine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
+target_compile_features(PotatoEngine PUBLIC cxx_std_20)
+# Debug and editor builds read the engine's shaders and built-in assets from the source tree,
+# so shader edits hot reload. Games do the same for their project (potato_add_game).
+target_compile_definitions(PotatoEngine PRIVATE "$<$<OR:$<CONFIG:Debug>,$<BOOL:${POTATO_BUILD_EDITOR}>>:POTATO_ENGINE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\">")
+target_compile_options(PotatoEngine PRIVATE ${WARNING_FLAGS})
 
-if(BUILD_EDITOR)
+if(POTATO_BUILD_EDITOR)
     FetchContent_MakeAvailable(imgui imguizmo)
     add_library(imgui STATIC
             ${imgui_SOURCE_DIR}/imgui.cpp
@@ -244,7 +253,7 @@ if(BUILD_EDITOR)
     target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imguizmo_SOURCE_DIR}/src)
     target_link_libraries(imgui PUBLIC SDL3::SDL3)
 
-    add_library(editor STATIC
+    add_library(PotatoEditor STATIC
             src/editor/AnimatorPanel.cpp
             src/editor/AnimatorPanel.h
             src/editor/AnimationViewer.cpp
@@ -287,38 +296,13 @@ if(BUILD_EDITOR)
             src/editor/ThumbnailCache.h
             src/editor/ViewportPanel.cpp
             src/editor/ViewportPanel.h)
-    target_link_libraries(editor PUBLIC engine PRIVATE imgui nlohmann_json::nlohmann_json)
-    target_compile_options(editor PRIVATE ${WARNING_FLAGS})
+    add_library(Potato::Editor ALIAS PotatoEditor)
+    target_link_libraries(PotatoEditor PUBLIC PotatoEngine PRIVATE imgui nlohmann_json::nlohmann_json)
+    target_compile_options(PotatoEditor PRIVATE ${WARNING_FLAGS})
 endif()
 
-# Gameplay; links engine, never imgui. OBJECT so REGISTER_SCRIPT registrars aren't
-# dropped by the linker. Scripts made in the editor (Project > Create > Script) live in
-# assets/; new files are picked up on the next build.
-file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS src/game/*.cpp src/game/*.h assets/*.cpp assets/*.h)
-add_library(game OBJECT ${GAME_SOURCES})
-target_link_libraries(game PUBLIC engine)
-target_include_directories(game PRIVATE assets)
-# Hooks that ignore their ScriptContext are normal in scripts; don't warn about them
-target_compile_options(game PRIVATE ${WARNING_FLAGS}
-        "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/wd4100,-Wno-unused-parameter>")
+include(cmake/PotatoGame.cmake)
 
-add_executable(${PROJECT_NAME} src/main.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE engine game)
-if(BUILD_EDITOR)
-    target_link_libraries(${PROJECT_NAME} PRIVATE editor)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_EDITOR)
+if(POTATO_BUILD_SAMPLES)
+    add_subdirectory(samples/Sandbox)
 endif()
-target_compile_options(${PROJECT_NAME} PRIVATE ${WARNING_FLAGS})
-
-# shaders/ and assets/ are copied next to the executable on every build and loaded
-# from there, except in Debug and editor builds, which read the source tree (DEV_RESOURCE_DIR above)
-if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
-    set(COPY_DIR_CMD copy_directory_if_different)
-else()
-    set(COPY_DIR_CMD copy_directory)
-endif()
-add_custom_target(copy_resources ALL
-        COMMAND ${CMAKE_COMMAND} -E ${COPY_DIR_CMD} ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
-        COMMAND ${CMAKE_COMMAND} -E ${COPY_DIR_CMD} ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:${PROJECT_NAME}>/assets
-        COMMENT "Copying shaders and assets")
-add_dependencies(${PROJECT_NAME} copy_resources)

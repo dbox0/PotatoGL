@@ -1,12 +1,8 @@
 #include "Systems.h"
 
-#include "game/Components.h"
-#include "engine/scene/Scene.h"
-#include "engine/scene/Transform.h"
+#include "Components.h"
 
-#include <entt/entt.hpp>
-
-#include <vector>
+#include <Potato/Game.h>
 
 void movementSystem(entt::registry& registry, float dt)
 {
@@ -26,20 +22,5 @@ void lifetimeSystem(entt::registry& registry, float dt)
         lifetime.remaining -= dt;
         if (lifetime.remaining <= 0.0f)
             registry.emplace<Dead>(e);
-    }
-}
-
-void cleanupSystem(Scene& scene)
-{
-    entt::registry& registry = scene.registry();
-    auto dead = registry.view<Dead>();
-    if (dead.begin() == dead.end())
-        return;
-
-    // Destroying a parent also destroys its children, which may be in this list too
-    std::vector<entt::entity> toDestroy(dead.begin(), dead.end());
-    for (const entt::entity e : toDestroy) {
-        if (registry.valid(e))
-            scene.destroyRecursive(e);
     }
 }

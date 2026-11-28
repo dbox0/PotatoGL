@@ -1,7 +1,6 @@
 #include "Rotator.h"
 
-#include "engine/script/ScriptRegistry.h"
-#include "engine/script/ScriptRunner.h"
+#include <Potato/Script.h>
 
 REGISTER_SCRIPT(Rotator);
 
