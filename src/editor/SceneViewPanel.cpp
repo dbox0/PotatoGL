@@ -358,7 +358,7 @@ void SceneViewPanel::render(const OverlayContext& context, Selection& selection)
     }
     GpuProfiler& profiler = context.renderer.profiler();
     GpuScope viewScope(profiler, "Scene View");
-    const RenderTarget& target = m_view.target();
+    RenderTarget& target = m_view.target();
     Camera& camera = context.camera;
     camera.setAspect(m_view.aspect());
     const ViewMatrices view{camera.getView(), camera.getProjection()};

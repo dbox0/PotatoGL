@@ -35,6 +35,7 @@ public:
 
     const char* name() const           { return m_id.c_str(); }
     const RenderTarget& target() const { return m_target; }
+    RenderTarget& target()             { return m_target; }
     float aspect() const;
     float imageX() const               { return m_imageX; }
     float imageY() const               { return m_imageY; }

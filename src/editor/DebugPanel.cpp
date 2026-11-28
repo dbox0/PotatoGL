@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include <cstdio>
+#include <string>
 
 void DebugPanel::init()
 {
@@ -54,8 +55,9 @@ void DebugPanel::draw(const OverlayContext& context)
 
         if (ImGui::CollapsingHeader("Renderer", ImGuiTreeNodeFlags_DefaultOpen)) {
             const Renderer::Stats s = renderer.stats();
-            ImGui::Text("%zu models, %lld instances, %lld draws in 1 call", s.models,
-                        static_cast<long long>(s.instances), static_cast<long long>(s.draws));
+            ImGui::Text("%zu models, %lld instances, %lld visible, %lld draws", s.models,
+                        static_cast<long long>(s.instances), static_cast<long long>(s.visibleInstances),
+                        static_cast<long long>(s.draws));
             usageRow("Vertices", s.vertices, s.vertexCapacity);
             usageRow("Indices", s.indices, s.indexCapacity);
             usageRow("Draws", s.draws, s.drawCapacity);
@@ -63,11 +65,25 @@ void DebugPanel::draw(const OverlayContext& context)
             ImGui::TextDisabled("Layer size %dx%d", s.textureSize, s.textureSize);
             ImGui::Text("%zu lights, %zu cluster refs", s.lights, s.clusterRefs);
 
+            bool culling = renderer.culling();
+            if (ImGui::Checkbox("Frustum culling", &culling))
+                renderer.setCulling(culling);
+            float renderScale = renderer.renderScale();
+            if (ImGui::SliderFloat("Render scale", &renderScale, 0.25f, 1.0f, "%.2f"))
+                renderer.setRenderScale(renderScale);
             bool prepass = renderer.depthPrepass();
             if (ImGui::Checkbox("Depth prepass", &prepass))
                 renderer.setDepthPrepass(prepass);
             Renderer::ShadowSettings& shadows = renderer.shadowSettings();
             ImGui::Checkbox("Shadows", &shadows.enabled);
+            static constexpr int ShadowSizes[] = {512, 1024, 2048, 4096};
+            if (ImGui::BeginCombo("Shadow map", std::to_string(shadows.size).c_str())) {
+                for (const int size : ShadowSizes) {
+                    if (ImGui::Selectable(std::to_string(size).c_str(), size == shadows.size))
+                        shadows.size = size;
+                }
+                ImGui::EndCombo();
+            }
             ImGui::SliderFloat("Shadow distance", &shadows.distance, 5.0f, 100.0f, "%.0f m");
         }
 

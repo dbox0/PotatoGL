@@ -299,7 +299,7 @@ void Editor::renderViews(const OverlayContext& context)
     syncSelectedTag(context.scene.registry());
     if (m_gameView.visible()) {
         GpuScope scope(context.renderer.profiler(), "Game View");
-        const RenderTarget& target = m_gameView.target();
+        RenderTarget& target = m_gameView.target();
         if (const auto view = context.scene.gameCameraView(m_gameView.aspect()))
             context.renderer.render(*view, target);
         GpuScope uiScope(context.renderer.profiler(), "UI");

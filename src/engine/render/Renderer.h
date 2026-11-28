@@ -18,6 +18,7 @@
 #include "engine/render/LightClusters.h"
 #include "engine/scene/Camera.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -54,6 +55,7 @@ public:
         GLsizeiptr vertices, vertexCapacity;
         GLsizeiptr indices, indexCapacity;
         GLsizeiptr instances;
+        GLsizeiptr visibleInstances;  // after frustum culling, last view rendered
         GLsizeiptr draws, drawCapacity;
         GLsizei textureLayers, textureLayerCapacity, textureSize;
         std::size_t models;
@@ -92,7 +94,7 @@ public:
     struct ShadowSettings
     {
         bool enabled = true;
-        int size = 2048;
+        int size = 1024;
         float distance = 30.0f;
     };
 
@@ -102,6 +104,13 @@ private:
         MeshRange range;
         MaterialId material;
         bool bindPose = false;  // static copy of a skinned submesh, drawn by plain instances only
+    };
+
+    // World-space AABB of one instance
+    struct WorldBox
+    {
+        glm::vec3 center;
+        glm::vec3 extent;
     };
 
     struct SkinnedSubmesh
@@ -164,6 +173,7 @@ private:
     glm::vec3 m_skyColor{0.30f, 0.36f, 0.45f};
     glm::vec3 m_groundColor{0.10f, 0.09f, 0.08f};
     float m_exposure = 1.0f;
+    float m_renderScale = 1.0f;
     bool m_lightsDirty = true;
     bool m_depthPrepass = false;
     ShadowSettings m_shadowSettings;
@@ -197,17 +207,33 @@ private:
     // Instances in submission order; uploadDraws groups them by submesh into m_draws
     std::vector<std::uint32_t> m_instanceSubmesh;
     std::vector<DrawData> m_instanceDraws;
+    std::vector<WorldBox> m_instanceBoxes;
     std::vector<DrawData> m_draws;
+    std::vector<WorldBox> m_drawBoxes;  // static slots of m_draws
     std::vector<GLuint> m_groupStart;
     std::vector<GLuint> m_groupCursor;
     std::vector<GLuint> m_highlightCursor;
     // Skinned instances, one entry per submesh; their slots follow the static ones
     std::vector<MeshRange> m_skinnedRanges;
     std::vector<DrawData> m_skinnedDraws;
+    std::vector<WorldBox> m_skinnedBoxes;
     bool m_drawsDirty = false;
+    GLsizeiptr m_highlightCount = 0;
+    // cull() fills the indirect buffers for one view; static instances reach their DrawData
+    // through m_visibleIds, uploaded as the geometry's draw ids
+    std::vector<GLuint> m_visibleIds;
+    bool m_culling = true;
+    bool m_cullValid = false;
+    bool m_cullClampNear = false;
+    glm::mat4 m_culledViewProj{1.0f};
+    GLsizeiptr m_culledInstances = 0;
+    GLsizeiptr m_statVisible = 0;
+    GLsizei m_statDraws = 0;
     // Swapped in by renderPreview so it doesn't disturb the scene's instances and lights
     std::vector<std::uint32_t> m_previewSubmesh;
     std::vector<DrawData> m_previewDraws;
+    std::vector<WorldBox> m_previewBoxes;
+    std::vector<WorldBox> m_previewSkinnedBoxes;
     std::vector<MeshRange> m_previewSkinnedRanges;
     std::vector<DrawData> m_previewSkinnedDraws;
     std::vector<LightData> m_previewLights;
@@ -251,6 +277,7 @@ private:
     GLint m_skyColorLocation = -1;
     GLint m_groundColorLocation = -1;
     GLint m_exposureLocation = -1;
+    GLint m_tonemapOutputLocation = -1;
     GLint m_pickViewProjLocation = -1;
     GLint m_maskViewProjLocation = -1;
     GLint m_dilateWidthLocation = -1;
@@ -266,6 +293,8 @@ private:
     explicit Renderer(const Config& config);
     void onShadersLoaded();
     void uploadDraws();
+    // clampNear: keep what lies before the near plane (the shadow pass flattens it onto it)
+    void cull(const glm::mat4& viewProj, bool clampNear);
     void uploadLights();
     void uploadClusters();
     void renderShadowMap(const ViewMatrices& view);
@@ -341,17 +370,24 @@ public:
     void setDepthPrepass(bool enabled) { m_depthPrepass = enabled; }
     bool depthPrepass() const          { return m_depthPrepass; }
     ShadowSettings& shadowSettings()   { return m_shadowSettings; }
+    // CPU frustum culling of instances against each pass's view
+    void setCulling(bool enabled) { m_culling = enabled; m_cullValid = false; }
+    bool culling() const          { return m_culling; }
+
+    // Scene resolution relative to the output, [0.25, 1]; the tonemap pass upscales
+    void setRenderScale(float scale) { m_renderScale = std::clamp(scale, 0.25f, 1.0f); }
+    float renderScale() const        { return m_renderScale; }
 
     // target = nullptr draws to the window's framebuffer at width x height
-    void render(const ViewMatrices& view, const RenderTarget* target, int width, int height);
-    void render(const ViewMatrices& view, const RenderTarget& target)
+    void render(const ViewMatrices& view, RenderTarget* target, int width, int height);
+    void render(const ViewMatrices& view, RenderTarget& target)
     {
         render(view, &target, target.width(), target.height());
     }
 
     // One model, framed to fill target, under fixed studio lighting (asset thumbnails).
     // Leaves the scene's instances and lights as they were. from: direction towards the camera.
-    void renderPreview(ModelId model, MaterialId material, const RenderTarget& target, const glm::vec3& from);
+    void renderPreview(ModelId model, MaterialId material, RenderTarget& target, const glm::vec3& from);
 
     // Entity ids and highlight flags for picking
     void renderIds(const glm::mat4& viewProj, const PickBuffer& target);
@@ -359,7 +395,7 @@ public:
     void renderMask(const glm::mat4& viewProj, const RenderTarget& target, OutlineMask& mask);
     // Draws over target within width pixels outside the mask from renderMask; color is linear
     void drawOutline(const RenderTarget& target, const OutlineMask& mask, const glm::vec4& color, int width);
-    bool hasHighlight() const { return m_highlightIndirect.size() > 0 || m_skinnedHighlightIndirect.size() > 0; }
+    bool hasHighlight() const { return m_highlightCount > 0; }
 
     void reloadShaders();
     void pollShaderChanges();  // cheap to call every frame, checks file times twice a second

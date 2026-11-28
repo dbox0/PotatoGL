@@ -110,7 +110,7 @@ void GeometryBuffer::createDrawIdBuffer()
     glGenBuffers(1, &m_drawIdVbo);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_drawIdVbo);
-    glBufferData(GL_ARRAY_BUFFER, drawIds.size() * sizeof(GLuint), drawIds.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, drawIds.size() * sizeof(GLuint), drawIds.data(), GL_STREAM_DRAW);
     glEnableVertexAttribArray(3);
     glVertexAttribIPointer(3, 1, GL_UNSIGNED_INT, sizeof(GLuint), nullptr);
     glVertexAttribDivisor(3, 1);
@@ -170,4 +170,14 @@ void GeometryBuffer::reserveDraws(GLsizeiptr count)
 void GeometryBuffer::bind() const
 {
     glBindVertexArray(m_vao);
+}
+
+void GeometryBuffer::uploadDrawIds(std::span<const GLuint> ids)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, m_drawIdVbo);
+    // Orphaned: several passes a frame rewrite it while earlier draws may still read it
+    glBufferData(GL_ARRAY_BUFFER, m_drawCapacity * sizeof(GLuint), nullptr, GL_STREAM_DRAW);
+    if (!ids.empty())
+        glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(ids.size_bytes()), ids.data());
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }

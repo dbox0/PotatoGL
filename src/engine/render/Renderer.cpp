@@ -11,6 +11,13 @@
 #include <cstdio>
 #include <limits>
 
+// Model-space bounds under an affine transform
+static glm::vec3 transformExtent(const glm::mat4& m, const glm::vec3& extent)
+{
+    return glm::abs(glm::vec3(m[0])) * extent.x + glm::abs(glm::vec3(m[1])) * extent.y +
+           glm::abs(glm::vec3(m[2])) * extent.z;
+}
+
 // Orphans the buffer and refills it, doubling its capacity until the data fits
 static void streamBuffer(GLuint buffer, GLsizeiptr& capacity, const void* data, GLsizeiptr bytes)
 {
@@ -124,6 +131,7 @@ void Renderer::onShadersLoaded()
     m_skyColorLocation = m_shader.uniformLocation("uSkyColor");
     m_groundColorLocation = m_shader.uniformLocation("uGroundColor");
     m_exposureLocation = m_tonemapShader.uniformLocation("uExposure");
+    m_tonemapOutputLocation = m_tonemapShader.uniformLocation("uInvOutputSize");
     m_pickViewProjLocation = m_pickShader.uniformLocation("uViewProj");
     m_maskViewProjLocation = m_maskShader.uniformLocation("uViewProj");
     m_dilateWidthLocation = m_dilateShader.uniformLocation("uWidth");
@@ -328,6 +336,12 @@ void Renderer::addSkinnedInstance(SkinId id, const glm::mat4& transform, std::ui
     draw.setModel(transform);
     draw.entityId = entityId;
     draw.highlight = highlight ? 1u : 0u;
+    const glm::vec3 localCenter = (entry.bounds.min + entry.bounds.max) * 0.5f;
+    const glm::vec3 localExtent = (entry.bounds.max - entry.bounds.min) * 0.5f;
+    const glm::vec3 center(transform * glm::vec4(localCenter, 1.0f));
+    const WorldBox staticBox{center, transformExtent(transform, localExtent)};
+    // Bind-pose box grown to its bounding sphere, so limbs swinging around the center stay inside
+    const WorldBox skinnedBox{center, transformExtent(transform, glm::vec3(glm::length(localExtent)))};
     for (std::uint32_t i = 0; i < entry.submeshCount; ++i) {
         const std::uint32_t submesh = entry.firstSubmesh + i;
         if (m_submeshes[submesh].bindPose)
@@ -335,6 +349,7 @@ void Renderer::addSkinnedInstance(SkinId id, const glm::mat4& transform, std::ui
         draw.material = overridden ? material : m_submeshes[submesh].material;
         m_instanceSubmesh.push_back(submesh);
         m_instanceDraws.push_back(draw);
+        m_instanceBoxes.push_back(staticBox);
     }
     for (std::uint32_t i = 0; i < entry.skinnedCount; ++i) {
         const SkinnedSubmesh& submesh = m_skinnedSubmeshes[entry.firstSkinned + i];
@@ -342,6 +357,7 @@ void Renderer::addSkinnedInstance(SkinId id, const glm::mat4& transform, std::ui
         m_skinnedRanges.push_back({submesh.firstIndex, submesh.indexCount,
                                    static_cast<GLint>(skin->output + submesh.vertexOffset)});
         m_skinnedDraws.push_back(draw);
+        m_skinnedBoxes.push_back(skinnedBox);
     }
     m_drawsDirty = true;
 }
@@ -413,11 +429,14 @@ void Renderer::addInstance(ModelId model, const glm::mat4& transform, std::uint3
     draw.setModel(transform);
     draw.entityId = entityId;
     draw.highlight = highlight ? 1u : 0u;
+    const WorldBox box{glm::vec3(transform * glm::vec4((entry.bounds.min + entry.bounds.max) * 0.5f, 1.0f)),
+                       transformExtent(transform, (entry.bounds.max - entry.bounds.min) * 0.5f)};
     for (std::uint32_t i = 0; i < entry.submeshCount; ++i) {
         const std::uint32_t submesh = entry.firstSubmesh + i;
         draw.material = overridden ? material : m_submeshes[submesh].material;
         m_instanceSubmesh.push_back(submesh);
         m_instanceDraws.push_back(draw);
+        m_instanceBoxes.push_back(box);
     }
     m_drawsDirty = true;
 }
@@ -426,8 +445,10 @@ void Renderer::clearInstances()
 {
     m_instanceSubmesh.clear();
     m_instanceDraws.clear();
+    m_instanceBoxes.clear();
     m_skinnedRanges.clear();
     m_skinnedDraws.clear();
+    m_skinnedBoxes.clear();
     m_sprites.clear();
     m_drawsDirty = true;
 }
@@ -612,6 +633,7 @@ void Renderer::renderShadowMap(const ViewMatrices& view)
     glPolygonOffset(1.5f, 2.0f);
     m_depthShader.use();
     Shader::setMat4(m_depthViewProjLocation, lightViewProj);
+    cull(lightViewProj, true);
     drawScene(false);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_DEPTH_CLAMP);
@@ -630,43 +652,27 @@ void Renderer::uploadDraws()
     for (std::size_t i = 1; i <= submeshCount; ++i)
         m_groupStart[i] += m_groupStart[i - 1];
 
+    m_highlightCount = 0;
     m_highlightCursor.assign(m_groupStart.begin(), m_groupStart.end() - 1);
     for (std::size_t i = 0; i < count; ++i) {
-        if (m_instanceDraws[i].highlight)
+        if (m_instanceDraws[i].highlight) {
             ++m_highlightCursor[m_instanceSubmesh[i]];
+            ++m_highlightCount;
+        }
     }
     m_groupCursor.assign(m_highlightCursor.begin(), m_highlightCursor.end());  // first plain slot
     std::copy(m_groupStart.begin(), m_groupStart.end() - 1, m_highlightCursor.begin());
     m_draws.resize(count);
+    m_drawBoxes.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
         std::vector<GLuint>& cursor = m_instanceDraws[i].highlight ? m_highlightCursor : m_groupCursor;
-        m_draws[cursor[m_instanceSubmesh[i]]++] = m_instanceDraws[i];
+        const GLuint slot = cursor[m_instanceSubmesh[i]]++;
+        m_draws[slot] = m_instanceDraws[i];
+        m_drawBoxes[slot] = m_instanceBoxes[i];
     }
-
-    m_indirect.clear();
-    m_highlightIndirect.clear();
-    for (std::size_t s = 0; s < submeshCount; ++s) {
-        const GLuint instances = m_groupStart[s + 1] - m_groupStart[s];
-        if (instances > 0)
-            m_indirect.add(m_submeshes[s].range, instances, m_groupStart[s]);
-        const GLuint highlighted = m_highlightCursor[s] - m_groupStart[s];
-        if (highlighted > 0)
-            m_highlightIndirect.add(m_submeshes[s].range, highlighted, m_groupStart[s]);
-    }
-    m_indirect.upload();
-    m_highlightIndirect.upload();
-
-    // Skinned slots follow the static ones: one command each, its own output region
-    m_skinnedIndirect.clear();
-    m_skinnedHighlightIndirect.clear();
-    for (std::size_t k = 0; k < m_skinnedDraws.size(); ++k) {
-        const auto slot = static_cast<GLuint>(count + k);
-        m_skinnedIndirect.add(m_skinnedRanges[k], 1, slot);
-        if (m_skinnedDraws[k].highlight)
-            m_skinnedHighlightIndirect.add(m_skinnedRanges[k], 1, slot);
-    }
-    m_skinnedIndirect.upload();
-    m_skinnedHighlightIndirect.upload();
+    // m_highlightCursor[s] now ends group s's highlighted slots
+    for (const DrawData& draw : m_skinnedDraws)
+        m_highlightCount += draw.highlight ? 1 : 0;
     m_draws.insert(m_draws.end(), m_skinnedDraws.begin(), m_skinnedDraws.end());
 
     const auto slots = static_cast<GLsizeiptr>(m_draws.size());
@@ -678,6 +684,72 @@ void Renderer::uploadDraws()
     glBufferData(GL_SHADER_STORAGE_BUFFER, m_drawSsboCapacity * sizeof(DrawData), nullptr, GL_DYNAMIC_DRAW);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, slots * sizeof(DrawData), m_draws.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    m_cullValid = false;
+}
+
+// Gribb-Hartmann planes from the clip matrix; a box is out when it lies wholly behind one.
+// Visible static slots keep their order, so each group's highlighted ones still come first.
+void Renderer::cull(const glm::mat4& viewProj, bool clampNear)
+{
+    if (m_cullValid && m_cullClampNear == clampNear && m_culledViewProj == viewProj)
+        return;
+    m_cullValid = true;
+    m_cullClampNear = clampNear;
+    m_culledViewProj = viewProj;
+
+    const glm::mat4 t = glm::transpose(viewProj);
+    glm::vec4 planes[6] = {t[3] + t[0], t[3] - t[0], t[3] + t[1], t[3] - t[1], t[3] - t[2], t[3] + t[2]};
+    const int planeCount = !m_culling ? 0 : clampNear ? 5 : 6;
+    auto visible = [&](const WorldBox& box) {
+        for (int p = 0; p < planeCount; ++p) {
+            const glm::vec3 n(planes[p]);
+            if (glm::dot(n, box.center) + planes[p].w + glm::dot(glm::abs(n), box.extent) < 0.0f)
+                return false;
+        }
+        return true;
+    };
+
+    m_visibleIds.clear();
+    m_indirect.clear();
+    m_highlightIndirect.clear();
+    for (std::size_t s = 0; s + 1 < m_groupStart.size(); ++s) {
+        const auto base = static_cast<GLuint>(m_visibleIds.size());
+        const GLuint highlightEnd = m_highlightCursor[s];
+        for (GLuint slot = m_groupStart[s]; slot < highlightEnd; ++slot) {
+            if (visible(m_drawBoxes[slot]))
+                m_visibleIds.push_back(slot);
+        }
+        const GLuint highlighted = static_cast<GLuint>(m_visibleIds.size()) - base;
+        for (GLuint slot = highlightEnd; slot < m_groupStart[s + 1]; ++slot) {
+            if (visible(m_drawBoxes[slot]))
+                m_visibleIds.push_back(slot);
+        }
+        const GLuint instances = static_cast<GLuint>(m_visibleIds.size()) - base;
+        if (instances > 0)
+            m_indirect.add(m_submeshes[s].range, instances, base);
+        if (highlighted > 0)
+            m_highlightIndirect.add(m_submeshes[s].range, highlighted, base);
+    }
+    m_geometry.uploadDrawIds(m_visibleIds);
+    m_indirect.upload();
+    m_highlightIndirect.upload();
+    m_culledInstances = static_cast<GLsizeiptr>(m_visibleIds.size());
+
+    // Skinned slots follow the static ones: one command each, its own output region, no remap
+    const std::size_t staticCount = m_drawBoxes.size();
+    m_skinnedIndirect.clear();
+    m_skinnedHighlightIndirect.clear();
+    for (std::size_t k = 0; k < m_skinnedDraws.size(); ++k) {
+        if (!visible(m_skinnedBoxes[k]))
+            continue;
+        const auto slot = static_cast<GLuint>(staticCount + k);
+        m_skinnedIndirect.add(m_skinnedRanges[k], 1, slot);
+        if (m_skinnedDraws[k].highlight)
+            m_skinnedHighlightIndirect.add(m_skinnedRanges[k], 1, slot);
+        ++m_culledInstances;
+    }
+    m_skinnedIndirect.upload();
+    m_skinnedHighlightIndirect.upload();
 }
 
 void Renderer::prepare()
@@ -715,16 +787,20 @@ void Renderer::drawScene(bool highlightedOnly) const
 
 // Shadow map, optional depth prepass, lit scene into the HDR buffer, then one fullscreen pass:
 // tonemap + FXAA + sRGB encode
-void Renderer::render(const ViewMatrices& view, const RenderTarget* target, int width, int height)
+void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width, int height)
 {
     prepare();
-    const RenderTarget* scene = target;
+    RenderTarget* scene = target;
     if (!scene) {
         m_windowTarget.resize(width, height);
         scene = &m_windowTarget;
     }
     if (!scene->valid())
         return;
+    scene->setSceneScale(m_renderScale);
+    const int outputWidth = width, outputHeight = height;
+    width = scene->sceneWidth();
+    height = scene->sceneHeight();
 
     const bool shadows = m_shadowSettings.enabled && m_sunRadiance != glm::vec3(0.0f);
     if (shadows) {
@@ -739,6 +815,10 @@ void Renderer::render(const ViewMatrices& view, const RenderTarget* target, int 
     // Orthographic view rays are parallel: towards the camera along its +Z
     const glm::vec4 eye = isOrthographic(view.proj) ? glm::vec4(-glm::vec3(viewDepth), 0.0f)
                                                     : glm::vec4(glm::vec3(glm::inverse(view.view)[3]), 1.0f);
+
+    cull(viewProj, false);
+    m_statVisible = m_culledInstances;
+    m_statDraws = m_indirect.size() + m_skinnedIndirect.size();
 
     scene->bindHdr();
     glViewport(0, 0, width, height);
@@ -801,18 +881,25 @@ void Renderer::render(const ViewMatrices& view, const RenderTarget* target, int 
         glDisable(GL_BLEND);
     }
 
+    // Outline mask, gizmos and grid depth-test against the display's depth
+    if (target)
+        target->resolveDepth();
+
     {
         GpuScope scope(m_profiler, "Tonemap");
         if (target)
             target->bind();
         else
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, outputWidth, outputHeight);
         // Only the scene is sRGB-encoded; UI drawn afterwards already has sRGB colors
         glEnable(GL_FRAMEBUFFER_SRGB);
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(m_emptyVao);
         m_tonemapShader.use();
         glUniform1f(m_exposureLocation, m_exposure);
+        glUniform2f(m_tonemapOutputLocation, 1.0f / static_cast<float>(outputWidth),
+                    1.0f / static_cast<float>(outputHeight));
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, scene->hdrTexture());
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -824,7 +911,7 @@ void Renderer::render(const ViewMatrices& view, const RenderTarget* target, int 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTarget& target, const glm::vec3& from)
+void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& target, const glm::vec3& from)
 {
     if (model >= m_models.size() || !target.valid())
         return;
@@ -834,6 +921,12 @@ void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTar
     m_previewLights.clear();
     m_instanceSubmesh.swap(m_previewSubmesh);
     m_instanceDraws.swap(m_previewDraws);
+    m_previewBoxes.clear();
+    m_instanceBoxes.swap(m_previewBoxes);
+    m_previewSkinnedBoxes.clear();
+    m_skinnedBoxes.swap(m_previewSkinnedBoxes);
+    const GLsizeiptr statVisible = m_statVisible;
+    const GLsizei statDraws = m_statDraws;
     m_previewSkinnedRanges.clear();
     m_previewSkinnedDraws.clear();
     m_skinnedRanges.swap(m_previewSkinnedRanges);
@@ -843,7 +936,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTar
     m_sprites.swap(m_previewSprites);
     const glm::vec3 sunDirection = m_sunDirection, sunRadiance = m_sunRadiance;
     const glm::vec3 sky = m_skyColor, ground = m_groundColor, clear = m_clearColor;
-    const float exposure = m_exposure;
+    const float exposure = m_exposure, renderScale = m_renderScale;
     const bool shadows = m_shadowSettings.enabled, prepass = m_depthPrepass;
 
     const glm::vec3 back = glm::normalize(from);
@@ -854,6 +947,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTar
     m_groundColor = glm::vec3(0.12f, 0.11f, 0.10f);
     m_clearColor = glm::vec3(0.028f);
     m_exposure = 1.0f;
+    m_renderScale = 1.0f;
     m_shadowSettings.enabled = false;
     m_depthPrepass = false;
     m_lightsDirty = true;
@@ -873,6 +967,10 @@ void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTar
 
     m_instanceSubmesh.swap(m_previewSubmesh);
     m_instanceDraws.swap(m_previewDraws);
+    m_instanceBoxes.swap(m_previewBoxes);
+    m_skinnedBoxes.swap(m_previewSkinnedBoxes);
+    m_statVisible = statVisible;
+    m_statDraws = statDraws;
     m_skinnedRanges.swap(m_previewSkinnedRanges);
     m_skinnedDraws.swap(m_previewSkinnedDraws);
     m_lights.swap(m_previewLights);
@@ -883,6 +981,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, const RenderTar
     m_groundColor = ground;
     m_clearColor = clear;
     m_exposure = exposure;
+    m_renderScale = renderScale;
     m_shadowSettings.enabled = shadows;
     m_depthPrepass = prepass;
     m_drawsDirty = true;
@@ -897,6 +996,7 @@ void Renderer::renderIds(const glm::mat4& viewProj, const PickBuffer& target)
     target.clear();
     m_pickShader.use();
     Shader::setMat4(m_pickViewProjLocation, viewProj);
+    cull(viewProj, false);
     drawScene(false);
     if (!m_sprites.empty()) {
         buildSprites(nullptr);
@@ -925,6 +1025,7 @@ void Renderer::renderMask(const glm::mat4& viewProj, const RenderTarget& target,
     glDepthMask(GL_FALSE);
     m_maskShader.use();
     Shader::setMat4(m_maskViewProjLocation, viewProj);
+    cull(viewProj, false);
     drawScene(true);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
@@ -1018,7 +1119,8 @@ Renderer::Stats Renderer::stats() const
     s.indices = m_geometry.indexCount();
     s.indexCapacity = m_geometry.indexCapacity();
     s.instances = static_cast<GLsizeiptr>(m_draws.size());
-    s.draws = m_indirect.size() + m_skinnedIndirect.size();
+    s.visibleInstances = m_statVisible;
+    s.draws = m_statDraws;
     s.drawCapacity = m_indirect.capacity();
     s.textureLayers = m_textures.layerCount();
     s.textureLayerCapacity = m_textures.layerCapacity();

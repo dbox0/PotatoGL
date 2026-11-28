@@ -1,6 +1,7 @@
 #version 430 core
 layout(binding = 0) uniform sampler2D uScene;  // linear HDR
 uniform float uExposure;
+uniform vec2 uInvOutputSize;  // the scene may be smaller: it is upscaled here
 out vec4 FragColor;
 
 // ACES filmic fit (Narkowicz 2015)
@@ -21,7 +22,7 @@ float luma(vec3 c) {
 // FXAA on the tonemapped image, before sRGB encoding
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(uScene, 0));
-    vec2 uv = gl_FragCoord.xy * texel;
+    vec2 uv = gl_FragCoord.xy * uInvOutputSize;
 
     vec3 rgbM = fetch(uv);
     float lM = luma(rgbM);

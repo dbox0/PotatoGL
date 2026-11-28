@@ -80,6 +80,8 @@ SkinnedGeometry::SkinnedGeometry(GLsizeiptr vertices, GLsizeiptr indices, GLsize
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ebo);
     glBindVertexArray(0);
     createDrawIdBuffer();
+    // Queried once: under glthread every glGet waits for the driver thread
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &m_maxGroups);
 }
 
 SkinnedGeometry::~SkinnedGeometry()
@@ -222,8 +224,7 @@ void SkinnedGeometry::skin(std::span<const glm::vec4> palette, std::span<const J
         const GLuint groups = (job.vertexCount + GroupSize - 1) / GroupSize;
         m_groupTable.insert(m_groupTable.end(), groups, static_cast<GLuint>(j));
     }
-    GLint maxGroups = 65535;
-    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
+    const GLint maxGroups = m_maxGroups;
     if (m_groupTable.size() > static_cast<std::size_t>(maxGroups)) {
         std::fprintf(stderr, "Skinning: %zu workgroups exceed the limit of %d, the rest is skipped\n",
                      m_groupTable.size(), maxGroups);

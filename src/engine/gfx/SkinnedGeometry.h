@@ -50,6 +50,7 @@ private:
     GLsizeiptr m_indexCount = 0;
     GLsizeiptr m_outputCapacity = 0;
     GLsizeiptr m_drawCapacity = 0;
+    GLint m_maxGroups = 65535;
     GLsizeiptr m_jobBytes = 64 * sizeof(Job);
     GLsizeiptr m_groupBytes = 256 * sizeof(GLuint);
     GLsizeiptr m_paletteBytes = 256 * 3 * sizeof(glm::vec4);

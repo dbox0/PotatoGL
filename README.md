@@ -25,6 +25,16 @@ cmake --build build
 ./build/renderer
 ```
 
+With no `CMAKE_BUILD_TYPE` the build is `RelWithDebInfo`. Profile in it, not in Debug:
+Debug runs unoptimized EnTT/glm and synchronous GL debug output. For a Debug build
+(shader hot reload from the source tree, GL debug messages):
+
+```sh
+cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-debug
+./build-debug/renderer
+```
+
 SDL3 and glm are used from the system if installed, otherwise downloaded and built
 (SDL3 then links statically). cgltf, ufbx, stb, EnTT and Dear ImGui are always
 downloaded. glad is pre-generated in `src/third_party/glad`, so Python is not needed.
