@@ -146,6 +146,20 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&CameraComponent::farPlane>("farPlane", "Far", 1.0f)
         .field<&CameraComponent::orthographic>("orthographic")
         .field<&CameraComponent::orthoHeight>("orthoHeight", 0.1f);
+    components.add<BoxCollider>("BoxCollider")
+        .field<&BoxCollider::center>("center", 0.01f)
+        .field<&BoxCollider::size>("size", 0.01f)
+        .field<&BoxCollider::isTrigger>("isTrigger");
+    components.add<SphereCollider>("SphereCollider")
+        .field<&SphereCollider::center>("center", 0.01f)
+        .field<&SphereCollider::radius>("radius", 0.01f)
+        .field<&SphereCollider::isTrigger>("isTrigger");
+    components.add<CapsuleCollider>("CapsuleCollider")
+        .field<&CapsuleCollider::center>("center", 0.01f)
+        .field<&CapsuleCollider::radius>("radius", 0.01f)
+        .field<&CapsuleCollider::height>("height", 0.01f)
+        .field<&CapsuleCollider::isTrigger>("isTrigger");
+    components.add<Layer>("Layer").field<&Layer::index>("index", 0.1f);
 
     components.add<DirectionalLight>("DirectionalLight")
         .field<&DirectionalLight::color>("color", 0.01f).color()

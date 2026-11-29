@@ -244,9 +244,29 @@ struct ScriptComponent
     std::string script;
 };
 
-struct Collider
+// Colliders are in the object's local space and scale with it. No simulation yet: they
+// answer queries (engine/physics/Physics.h) and drive triggers.
+struct BoxCollider
 {
+    glm::vec3 center = glm::vec3(0.0f);
+    glm::vec3 size = glm::vec3(1.0f);
+    bool isTrigger = false;
+};
 
+struct SphereCollider
+{
+    glm::vec3 center = glm::vec3(0.0f);
+    float radius = 0.5f;
+    bool isTrigger = false;
+};
+
+// Along local Y; height includes both caps
+struct CapsuleCollider
+{
+    glm::vec3 center = glm::vec3(0.0f);
+    float radius = 0.5f;
+    float height = 2.0f;
+    bool isTrigger = false;
 };
 
 struct Rigidbody{};
@@ -256,7 +276,13 @@ struct AudioListener{};
 struct AudioSource{};
 
 struct Tag{};
-struct Layer{};
+
+// For layer masks in physics queries; without one an object is on layer 0
+struct Layer
+{
+    int index = 0;  // 0-31
+};
+
 // Tags: empty types, EnTT stores no data for them
 struct Disabled {};  // skipped by gameplay systems and scripts
 struct Dead {};      // destroyed at the end of the gameplay step

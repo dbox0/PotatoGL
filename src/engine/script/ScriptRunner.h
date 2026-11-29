@@ -19,6 +19,9 @@
 //   void onFixedUpdate(ScriptContext&);         every fixed step
 //   void onLateUpdate(ScriptContext&);          after all updates
 //   void onDestroy(ScriptContext&);             when removed or its entity is destroyed
+//   void onTriggerEnter(ScriptContext&, GameObject other);  a trigger collider of either
+//   void onTriggerStay(ScriptContext&, GameObject other);   object started, keeps, or
+//   void onTriggerExit(ScriptContext&, GameObject other);   stopped touching the other's colliders
 // The update hooks may also take the step as a second parameter, (ScriptContext&, float dt);
 // it's the same value as Time::deltaTime().
 // Optional statics:
@@ -43,6 +46,12 @@ concept HasOnLateUpdate = requires(T& t, ScriptContext& c, float dt) { t.onLateU
                           requires(T& t, ScriptContext& c) { t.onLateUpdate(c); };
 template<typename T>
 concept HasFields = requires(ComponentInfo& info) { T::fields(info); };
+template<typename T>
+concept HasOnTriggerEnter = requires(T& t, ScriptContext& c, GameObject o) { t.onTriggerEnter(c, o); };
+template<typename T>
+concept HasOnTriggerStay = requires(T& t, ScriptContext& c, GameObject o) { t.onTriggerStay(c, o); };
+template<typename T>
+concept HasOnTriggerExit = requires(T& t, ScriptContext& c, GameObject o) { t.onTriggerExit(c, o); };
 
 template<typename T>
 constexpr int scriptOrder()
@@ -68,6 +77,7 @@ private:
         HookFn fixedUpdate = nullptr;
         HookFn lateUpdate = nullptr;
         void (*start)(Scene&, entt::entity) = nullptr;
+        void (*trigger)(Scene&, const TriggerEvent&) = nullptr;
         void (*disconnect)(entt::registry&, Entry&) = nullptr;
         std::vector<entt::entity> pendingStart;
         bool* anyPendingStart = nullptr;
@@ -127,6 +137,8 @@ public:
     void update(float dt)      { run(&Entry::update, dt); }
     void fixedUpdate(float dt) { run(&Entry::fixedUpdate, dt); }
     void lateUpdate(float dt)  { run(&Entry::lateUpdate, dt); }
+    // A fixed step's trigger events, from PhysicsWorld::step
+    void triggers(const std::vector<TriggerEvent>& events);
 };
 
 template<typename T>
@@ -172,6 +184,32 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
                     script.onLateUpdate(ctx, dt);
                 else
                     script.onLateUpdate(ctx);
+            }
+        };
+    }
+    if constexpr (HasOnTriggerEnter<T> || HasOnTriggerStay<T> || HasOnTriggerExit<T>) {
+        entry->trigger = [](Scene& scene, const TriggerEvent& event) {
+            entt::registry& registry = scene.registry();
+            if (!registry.valid(event.self) || registry.all_of<Disabled>(event.self))
+                return;
+            T* script = registry.try_get<T>(event.self);
+            if (!script)
+                return;
+            ScriptContext ctx{scene, event.self};
+            const GameObject other(scene, event.other);
+            switch (event.phase) {
+            case TriggerPhase::Enter:
+                if constexpr (HasOnTriggerEnter<T>)
+                    script->onTriggerEnter(ctx, other);
+                break;
+            case TriggerPhase::Stay:
+                if constexpr (HasOnTriggerStay<T>)
+                    script->onTriggerStay(ctx, other);
+                break;
+            case TriggerPhase::Exit:
+                if constexpr (HasOnTriggerExit<T>)
+                    script->onTriggerExit(ctx, other);
+                break;
             }
         };
     }

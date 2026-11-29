@@ -2,6 +2,7 @@
 
 #include "editor/Selection.h"
 
+#include "engine/physics/Physics.h"
 #include "engine/scene/Camera.h"
 #include "engine/scene/Scene.h"
 
@@ -23,6 +24,8 @@ const ImU32 IconEdge = IM_COL32(0, 0, 0, 220);
 const ImU32 IconSelected = IM_COL32(255, 110, 20, 255);
 const ImU32 CameraColor = IM_COL32(210, 210, 210, 255);
 const ImU32 BoneColor = IM_COL32(120, 220, 255, 230);
+const ImU32 ColliderWire = IM_COL32(130, 240, 130, 220);
+const ImU32 TriggerWire = IM_COL32(130, 240, 130, 120);
 
 struct Painter
 {
@@ -53,11 +56,18 @@ struct Painter
     void circle(const glm::vec3& center, const glm::vec3& axisA, const glm::vec3& axisB, float radius,
                 ImU32 color) const
     {
-        constexpr int Segments = 48;
+        arc(center, axisA, axisB, radius, glm::two_pi<float>(), color);
+    }
+
+    // From axisA towards axisB
+    void arc(const glm::vec3& center, const glm::vec3& axisA, const glm::vec3& axisB, float radius, float angle,
+             ImU32 color) const
+    {
+        const int segments = std::max(4, static_cast<int>(48.0f * angle / glm::two_pi<float>()));
         glm::vec3 prev = center + axisA * radius;
-        for (int i = 1; i <= Segments; ++i) {
-            const float angle = glm::two_pi<float>() * static_cast<float>(i) / Segments;
-            const glm::vec3 next = center + (axisA * std::cos(angle) + axisB * std::sin(angle)) * radius;
+        for (int i = 1; i <= segments; ++i) {
+            const float a = angle * static_cast<float>(i) / static_cast<float>(segments);
+            const glm::vec3 next = center + (axisA * std::cos(a) + axisB * std::sin(a)) * radius;
             line(prev, next, color);
             prev = next;
         }
@@ -135,6 +145,42 @@ void drawFrustum(const Painter& p, const glm::mat4& world, const CameraComponent
 }
 
 // A line from every joint to its parent; roots have none
+void drawShape(const Painter& p, const physics::WorldShape& s, bool isTrigger)
+{
+    const ImU32 color = isTrigger ? TriggerWire : ColliderWire;
+    const glm::vec3 x = s.axes[0], y = s.axes[1], z = s.axes[2];
+    switch (s.kind) {
+    case physics::ShapeKind::Box: {
+        const glm::vec3 hx = x * s.halfExtents.x, hy = y * s.halfExtents.y, hz = z * s.halfExtents.z;
+        for (const float sy : {-1.0f, 1.0f}) {
+            for (const float sz : {-1.0f, 1.0f}) {
+                p.line(s.center - hx + hy * sy + hz * sz, s.center + hx + hy * sy + hz * sz, color);
+                p.line(s.center + hx * sy - hy + hz * sz, s.center + hx * sy + hy + hz * sz, color);
+                p.line(s.center + hx * sy + hy * sz - hz, s.center + hx * sy + hy * sz + hz, color);
+            }
+        }
+        break;
+    }
+    case physics::ShapeKind::Sphere:
+        p.circle(s.center, x, y, s.radius, color);
+        p.circle(s.center, y, z, s.radius, color);
+        p.circle(s.center, z, x, s.radius, color);
+        break;
+    case physics::ShapeKind::Capsule: {
+        const glm::vec3 top = s.center + y * s.halfHeight, bottom = s.center - y * s.halfHeight;
+        p.circle(top, x, z, s.radius, color);
+        p.circle(bottom, x, z, s.radius, color);
+        for (const glm::vec3& side : {x, -x, z, -z})
+            p.line(bottom + side * s.radius, top + side * s.radius, color);
+        p.arc(top, x, y, s.radius, glm::pi<float>(), color);
+        p.arc(top, z, y, s.radius, glm::pi<float>(), color);
+        p.arc(bottom, x, -y, s.radius, glm::pi<float>(), color);
+        p.arc(bottom, z, -y, s.radius, glm::pi<float>(), color);
+        break;
+    }
+    }
+}
+
 void drawSkeleton(const Painter& p, const glm::mat4& world, const SkinnedMeshRenderer& skinned)
 {
     if (!skinned.skeleton || skinned.jointModel.size() != skinned.skeleton->jointCount())
@@ -223,6 +269,12 @@ void SceneGizmos::draw(ImDrawList* drawList, const Scene& scene, const Selection
             drawFrustum(painter, world, *camera, view.gameAspect);
         if (const SkinnedMeshRenderer* skinned = registry.try_get<SkinnedMeshRenderer>(e))
             drawSkeleton(painter, world, *skinned);
+        if (const BoxCollider* c = registry.try_get<BoxCollider>(e))
+            drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
+        if (const SphereCollider* c = registry.try_get<SphereCollider>(e))
+            drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
+        if (const CapsuleCollider* c = registry.try_get<CapsuleCollider>(e))
+            drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
         if (const SpriteRenderer* sprite = registry.try_get<SpriteRenderer>(e); sprite && sprite->drawnSize != glm::vec2(0.0f)) {
             const glm::vec3 x = glm::vec3(world[0]) * (sprite->drawnSize.x * 0.5f);
             const glm::vec3 y = glm::vec3(world[1]) * (sprite->drawnSize.y * 0.5f);

@@ -165,6 +165,8 @@ add_library(PotatoEngine STATIC
         src/engine/core/LogCapture.h
         src/engine/core/Paths.cpp
         src/engine/core/Paths.h
+        src/engine/physics/Physics.cpp
+        src/engine/physics/Physics.h
         src/engine/reflect/ComponentRegistry.h
         src/engine/gfx/DrawCommand.h
         src/engine/gfx/DrawData.h

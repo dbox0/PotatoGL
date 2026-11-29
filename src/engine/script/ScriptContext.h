@@ -2,6 +2,7 @@
 
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
+#include "engine/physics/Physics.h"
 #include "engine/scene/Components.h"
 #include "engine/scene/Scene.h"
 #include "engine/scene/Transform.h"
@@ -99,6 +100,30 @@ public:
     GameObject createGameObject(std::string name = "GameObject", GameObject parent = {})
     {
         return GameObject(scene, scene.createGameObject(std::move(name), parent ? parent.entity() : entt::null));
+    }
+
+    // --- Physics queries (see engine/physics/Physics.h) ---
+
+    bool raycast(const glm::vec3& origin, const glm::vec3& direction, RaycastHit& hit,
+                 float maxDistance = physics::Infinity, std::uint32_t layerMask = physics::AllLayers,
+                 physics::Triggers triggers = physics::Triggers::Ignore) const
+    {
+        return physics::raycast(scene, origin, direction, hit, maxDistance, layerMask, triggers);
+    }
+    std::vector<RaycastHit> raycastAll(const glm::vec3& origin, const glm::vec3& direction,
+                                       float maxDistance = physics::Infinity, std::uint32_t layerMask = physics::AllLayers,
+                                       physics::Triggers triggers = physics::Triggers::Ignore) const
+    {
+        return physics::raycastAll(scene, origin, direction, maxDistance, layerMask, triggers);
+    }
+    std::vector<GameObject> overlapSphere(const glm::vec3& center, float radius,
+                                          std::uint32_t layerMask = physics::AllLayers,
+                                          physics::Triggers triggers = physics::Triggers::Ignore) const
+    {
+        std::vector<GameObject> out;
+        for (const entt::entity e : physics::overlapSphere(scene, center, radius, layerMask, triggers))
+            out.emplace_back(scene, e);
+        return out;
     }
 
     // --- Lower level: the raw registry, for the calling object ---

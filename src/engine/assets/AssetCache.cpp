@@ -421,3 +421,13 @@ void AssetCache::rename(const std::string& from, const std::string& to)
             entry.asset.baseMap = rebasePath(entry.asset.baseMap, from, to);
     }
 }
+
+bool AssetCache::modelBounds(ModelId model, glm::vec3& min, glm::vec3& max) const
+{
+    if (!m_renderer || model == InvalidModel)
+        return false;
+    const Renderer::Bounds bounds = m_renderer->modelBounds(model);
+    min = bounds.min;
+    max = bounds.max;
+    return glm::any(glm::greaterThan(max, min));
+}
