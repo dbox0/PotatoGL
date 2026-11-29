@@ -5,6 +5,7 @@
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
 #include "engine/core/Paths.h"
+#include "engine/physics/Physics.h"
 #include "engine/scene/ComponentReflection.h"
 #include "engine/scene/Prefab.h"
 #include "engine/scene/SceneSerializer.h"
@@ -113,6 +114,7 @@ bool App::init(const ProjectConfig& project)
     if (m_overlay)
         m_controller.setLookButtons(SDL_BUTTON_RMASK);  // left click belongs to picking and gizmos
     m_scene.registry().ctx().emplace<Input>();
+    m_scene.registry().ctx().emplace<PhysicsWorld>();
     m_uiBars.attach(m_scene, m_scene.registry().ctx().emplace<EventBus>());
     registerSceneComponents(m_components);
     registerUiComponents(m_components);
@@ -159,6 +161,8 @@ void App::updateGameplay(float dt)
         if (m_game)
             m_game->fixedUpdate(context, step);
         m_scripts->fixedUpdate(step);
+        m_scene.updateWorldTransforms();
+        m_scripts->triggers(m_scene.registry().ctx().get<PhysicsWorld>().step(m_scene));
         m_scene.destroyDead();
         m_fixedAccumulator -= step;
     }
@@ -410,8 +414,10 @@ void App::run()
             if (m_overlay->quitRequested())
                 m_running = false;
         }
-        if (m_playMode != PlayMode::Edit && m_timePlayMode == PlayMode::Edit)
+        if (m_playMode != PlayMode::Edit && m_timePlayMode == PlayMode::Edit) {
             engineTime::resetForPlay();
+            m_scene.registry().ctx().get<PhysicsWorld>().reset();
+        }
         m_timePlayMode = m_playMode;
         engineTime::beginFrame(dt, m_playMode == PlayMode::Play);
         // Gameplay and its animation follow Time (scaled, clamped); the editor uses real time

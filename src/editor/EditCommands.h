@@ -25,7 +25,9 @@ std::unique_ptr<EditCommand> transformCommand(EditContext& context, entt::entity
                                               const Transform& after);
 
 // Not yet applied: execute() adds / removes the component
-std::unique_ptr<EditCommand> addComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info);
+// data: the component's fields as scene JSON; "{}" adds it with its defaults
+std::unique_ptr<EditCommand> addComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info,
+                                                 std::string data = "{}");
 std::unique_ptr<EditCommand> removeComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info);
 
 // Already applied: e was just created

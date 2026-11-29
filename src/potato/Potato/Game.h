@@ -15,6 +15,7 @@
 #include "engine/app/ProjectConfig.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
+#include "engine/physics/Physics.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Components.h"
 #include "engine/scene/Scene.h"

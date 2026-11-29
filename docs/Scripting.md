@@ -103,11 +103,15 @@ All hooks are optional. A type without a hook gets no loop for it.
 | `void onFixedUpdate(ScriptContext&)` | Every fixed step (60 Hz by default) | `FixedUpdate` |
 | `void onLateUpdate(ScriptContext&)` | Every frame, after all updates and fixed steps (camera follow etc.) | `LateUpdate` |
 | `void onDestroy(ScriptContext&)` | When the script is removed or its object destroyed | `OnDestroy` |
+| `void onTriggerEnter(ScriptContext&, GameObject other)` | A trigger collider of this object or `other` started touching the other's colliders | `OnTriggerEnter` |
+| `void onTriggerStay(ScriptContext&, GameObject other)` | Every fixed step they keep touching | `OnTriggerStay` |
+| `void onTriggerExit(ScriptContext&, GameObject other)` | They stopped touching; `other` may be destroyed already | `OnTriggerExit` |
 
 The three update hooks can also take the step as a second parameter,
 `onUpdate(ScriptContext& ctx, float dt)`. `dt` is the same value as `Time::deltaTime()`.
 
-Objects that are inactive (tagged `Disabled`, see `setActive`) are skipped by every update hook.
+Objects that are inactive (tagged `Disabled`, see `setActive`) are skipped by every update
+and trigger hook. Colliders, raycasts and triggers are covered in [Physics.md](Physics.md).
 
 Execution order between script types comes from an optional `static constexpr int order`
 on the struct. Lower runs first, default 0. Types with the same order run by name.

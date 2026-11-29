@@ -43,3 +43,16 @@ void ScriptRunner::run(HookFn Entry::*hook, float dt)
     }
     m_scene.flushDeferred();
 }
+
+void ScriptRunner::triggers(const std::vector<TriggerEvent>& events)
+{
+    if (events.empty())
+        return;
+    for (const TriggerEvent& event : events) {
+        for (auto& entry : m_entries) {
+            if (entry->trigger)
+                entry->trigger(m_scene, event);
+        }
+    }
+    m_scene.flushDeferred();
+}

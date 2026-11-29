@@ -364,6 +364,28 @@ void SceneActions::applyCreate(EditContext& context, EditHistory& history, Selec
     if (info.mesh)
         registry.emplace<MeshRenderer>(e).mesh = info.mesh;
 
+    // Primitives come with a collider that fits (Primitives.h has their sizes)
+    switch (request.kind) {
+    case CreateKind::Cube:
+        registry.emplace<BoxCollider>(e);
+        break;
+    case CreateKind::Sphere:
+        registry.emplace<SphereCollider>(e);
+        break;
+    case CreateKind::Capsule:
+    case CreateKind::Cylinder:
+        registry.emplace<CapsuleCollider>(e);
+        break;
+    case CreateKind::Plane:
+        registry.emplace<BoxCollider>(e).size = glm::vec3(10.0f, 0.0f, 10.0f);
+        break;
+    case CreateKind::Quad:
+        registry.emplace<BoxCollider>(e).size = glm::vec3(1.0f, 1.0f, 0.0f);
+        break;
+    default:
+        break;
+    }
+
     // Lights and cameras look down their local -Z
     switch (request.kind) {
     case CreateKind::DirectionalLight:

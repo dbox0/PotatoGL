@@ -86,6 +86,8 @@ public:
 
     // path is relative to the resource dir, or "builtin:<name>" (Primitives.h); InvalidModel if it can't be loaded
     ModelId model(const std::string& path);
+    // A loaded model's bounds in its own space; false if it isn't loaded or is empty
+    bool modelBounds(ModelId model, glm::vec3& min, glm::vec3& max) const;
     // A skinned model's skeleton, loading the model first; nullptr if it has none
     std::shared_ptr<const SkeletonData> skeleton(const std::string& modelPath);
     // "model#clip" for a clip embedded in a model, or an .anim file's baked clip; nullptr if

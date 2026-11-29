@@ -7,6 +7,7 @@
 #include "editor/ThumbnailCache.h"
 
 #include "engine/assets/AssetCache.h"
+#include "engine/physics/Physics.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Scene.h"
 #include "engine/ui/UiComponents.h"
@@ -14,6 +15,7 @@
 #include <glm/glm.hpp>
 
 #include <imgui.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -39,6 +41,36 @@ static std::unique_ptr<EditCommand> combine(std::string name, std::vector<std::u
 InspectorPanel::Requests InspectorPanel::takeRequests()
 {
     return std::exchange(m_requests, {});
+}
+
+// A collider added to an object with a mesh fits the mesh, like a new primitive's does
+static std::string fittedColliderData(const std::string& component, entt::registry& registry, entt::entity e,
+                                      AssetCache& assets)
+{
+    MeshRenderer* mesh = registry.try_get<MeshRenderer>(e);
+    if (!mesh || mesh->mesh.empty())
+        return "{}";
+    if (mesh->model == InvalidModel)
+        mesh->model = assets.model(mesh->mesh);
+    glm::vec3 min, max;
+    if (!assets.modelBounds(mesh->model, min, max))
+        return "{}";
+    const auto vec = [](const glm::vec3& v) { return nlohmann::json::array({v.x, v.y, v.z}); };
+    nlohmann::json data = nlohmann::json::object();
+    if (component == "BoxCollider") {
+        BoxCollider c;
+        physics::fitToBounds(c, min, max);
+        data = {{"center", vec(c.center)}, {"size", vec(c.size)}};
+    } else if (component == "SphereCollider") {
+        SphereCollider c;
+        physics::fitToBounds(c, min, max);
+        data = {{"center", vec(c.center)}, {"radius", c.radius}};
+    } else if (component == "CapsuleCollider") {
+        CapsuleCollider c;
+        physics::fitToBounds(c, min, max);
+        data = {{"center", vec(c.center)}, {"radius", c.radius}, {"height", c.height}};
+    }
+    return data.dump();
 }
 
 static bool containsNoCase(const std::string& text, const char* query)
@@ -424,7 +456,8 @@ void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, con
             std::vector<std::unique_ptr<EditCommand>> commands;
             for (entt::entity e : m_targets) {
                 if (!m_pendingAdd->has(registry, e))
-                    commands.push_back(addComponentCommand(scene, e, *m_pendingAdd));
+                    commands.push_back(addComponentCommand(scene, e, *m_pendingAdd,
+                                                           fittedColliderData(m_pendingAdd->id, registry, e, assets)));
             }
             history.execute(context, combine("Add " + m_pendingAdd->name, std::move(commands)));
         }

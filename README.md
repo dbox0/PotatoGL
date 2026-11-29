@@ -10,6 +10,8 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
 - glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image
 - Gameplay as C++ systems, plus Unity-style scripts stored as components
   (see [docs/Scripting.md](docs/Scripting.md))
+- Box, sphere and capsule colliders with raycasts, overlap queries and trigger hooks
+  (see [docs/Physics.md](docs/Physics.md)); no simulation yet
 - Skeletal animation: GPU skinning, Unity-style Animator Controllers (state machines,
   blend trees, layers with masks, clip events, root motion, IK goals), with an Animator
   window and an Animation Viewer / Poser (see [docs/Animation.md](docs/Animation.md))
