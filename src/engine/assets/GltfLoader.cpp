@@ -358,43 +358,6 @@ ClipData buildClip(const cgltf_data* data, const cgltf_animation& animation, con
     return clip;
 }
 
-// Top four influences, quantized to unorm8 summing to exactly 255. Rounding down and giving the
-// remainder to the largest keeps them sorted.
-void quantizeInfluences(const cgltf_uint* joints, const float* weights, int count, const std::vector<std::uint8_t>& remap,
-                        glm::u8vec4& outJoints, glm::u8vec4& outWeights)
-{
-    struct Influence
-    {
-        float weight;
-        std::uint8_t joint;
-    };
-    Influence influences[8];
-    int n = 0;
-    for (int i = 0; i < count; ++i) {
-        if (weights[i] > 0.0f)
-            influences[n++] = {weights[i], joints[i] < remap.size() ? remap[joints[i]] : std::uint8_t(0)};
-    }
-    std::sort(influences, influences + n, [](const Influence& a, const Influence& b) { return a.weight > b.weight; });
-    n = std::min(n, 4);
-    outJoints = glm::u8vec4(0);
-    outWeights = glm::u8vec4(0);
-    float sum = 0.0f;
-    for (int i = 0; i < n; ++i)
-        sum += influences[i].weight;
-    if (n == 0 || sum <= 0.0f) {
-        outWeights[0] = 255;
-        return;
-    }
-    int total = 0;
-    for (int i = 0; i < n; ++i) {
-        const int q = static_cast<int>(influences[i].weight / sum * 255.0f);
-        outJoints[i] = influences[i].joint;
-        outWeights[i] = static_cast<std::uint8_t>(std::clamp(q, 0, 255));
-        total += outWeights[i];
-    }
-    outWeights[0] = static_cast<std::uint8_t>(outWeights[0] + (255 - total));
-}
-
 }  // namespace
 
 namespace {
@@ -417,6 +380,9 @@ private:
             return slot;
 
         MaterialData out;
+        out.name = material->name && *material->name
+                       ? std::string(material->name)
+                       : "Material " + std::to_string(material - m_data->materials);
         out.texture = textureFor(material);
         if (material->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& pbr = material->pbr_metallic_roughness;
@@ -448,11 +414,28 @@ private:
             if (image) {
                 slot = static_cast<int>(m_model.textures.size());
                 m_model.textures.push_back(std::move(*image));
+                m_model.textureSources.push_back(sourceOf(*texture->image, imageIndex));
             } else {
                 slot = -2;
             }
         }
         return slot >= 0 ? slot : -1;
+    }
+
+    TextureSource sourceOf(const cgltf_image& image, std::size_t index) const
+    {
+        TextureSource source;
+        if (!image.buffer_view && image.uri && std::strncmp(image.uri, "data:", 5) != 0) {
+            std::string uri = image.uri;
+            uri.resize(cgltf_decode_uri(uri.data()));
+            source.file = directoryOf(m_path) + uri;
+            source.name = uri.substr(uri.find_last_of("/\\") + 1);
+        }
+        if (image.name && *image.name)
+            source.name = image.name;
+        if (source.name.empty())
+            source.name = "Texture " + std::to_string(index);
+        return source;
     }
 
 public:
@@ -552,7 +535,10 @@ public:
                 cgltf_accessor_read_float(weights[set], i, ws + n, 4);
                 n += 4;
             }
-            quantizeInfluences(js, ws, n, remap, mesh.joints[i], mesh.weights[i]);
+            std::uint32_t skeletonJoints[8];
+            for (int k = 0; k < n; ++k)
+                skeletonJoints[k] = js[k] < remap.size() ? remap[js[k]] : 0u;
+            quantizeInfluences(skeletonJoints, ws, n, mesh.joints[i], mesh.weights[i]);
         }
     }
 
@@ -561,6 +547,18 @@ public:
         m_model.skeleton = std::move(skeleton);
         m_model.clips = std::move(clips);
     }
+
+    // Names the meshes added since first: name, plus the material's when the mesh has several primitives
+    void nameMeshes(std::size_t first, const std::string& name, bool split)
+    {
+        for (std::size_t i = first; i < m_model.meshes.size(); ++i) {
+            MeshData& mesh = m_model.meshes[i];
+            mesh.name = name;
+            if (split && mesh.material >= 0)
+                mesh.name += " [" + m_model.materials[static_cast<std::size_t>(mesh.material)].name + "]";
+        }
+    }
+    std::size_t meshCount() const { return m_model.meshes.size(); }
 
     ModelData take() { return std::move(m_model); }
 };
@@ -599,6 +597,18 @@ std::optional<ModelData> loadGltf(const std::string& path)
         const cgltf_node& node = data->nodes[n];
         if (!node.mesh)
             continue;
+        const std::size_t firstMesh = builder.meshCount();
+        const std::string meshName = node.name && *node.name           ? std::string(node.name)
+                                     : node.mesh->name && *node.mesh->name ? std::string(node.mesh->name)
+                                                                           : "Mesh " + std::to_string(n);
+        struct Namer
+        {
+            GltfBuilder& builder;
+            std::size_t first;
+            const std::string& name;
+            bool split;
+            ~Namer() { builder.nameMeshes(first, name, split); }
+        } namer{builder, firstMesh, meshName, node.mesh->primitives_count > 1};
         // glTF ignores a skinned mesh node's own transform: the joints place it
         if (skeleton && node.skin && node.skin->joints_count > 0) {
             const std::vector<std::uint8_t>& remap = skinRemaps[static_cast<std::size_t>(node.skin - data->skins)];

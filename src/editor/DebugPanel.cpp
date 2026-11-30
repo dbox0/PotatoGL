@@ -60,17 +60,24 @@ void DebugPanel::draw(const OverlayContext& context)
         if (ImGui::CollapsingHeader("Renderer", ImGuiTreeNodeFlags_DefaultOpen)) {
             const Renderer::Stats s = renderer.stats();
             if (s.visibleInstances >= 0)
-                ImGui::Text("%zu models, %lld instances, %lld visible, %lld draws", s.models,
-                            static_cast<long long>(s.instances), static_cast<long long>(s.visibleInstances),
-                            static_cast<long long>(s.draws));
+                ImGui::Text("%zu models, %lld instances, %lld visible", s.models, static_cast<long long>(s.instances),
+                            static_cast<long long>(s.visibleInstances));
             else
-                ImGui::Text("%zu models, %lld instances, %lld draws (culled on GPU)", s.models,
-                            static_cast<long long>(s.instances), static_cast<long long>(s.draws));
-            if (s.transparent > 0)
-                ImGui::Text("%zu transparent draws, %zu visible", s.transparent, s.visibleTransparent);
+                ImGui::Text("%zu models, %lld instances (culled on GPU)", s.models, static_cast<long long>(s.instances));
+            ImGui::Text("%d MDI calls, %lld commands", s.multiDrawCalls, static_cast<long long>(s.commands));
+            ImGui::SetItemTooltip("Opaque meshes: one glMultiDrawElementsIndirect for static meshes, one for skinned.\n"
+                                  "One command per mesh with instances (per skinned instance and submesh);\n"
+                                  "materials never split them. GPU culling keeps every command, at 0 instances\n"
+                                  "when culled.");
+            if (s.transparent > 0) {
+                ImGui::Text("%zu transparent calls (%zu of %zu visible)", s.transparentCalls, s.visibleTransparent,
+                            s.transparent);
+                ImGui::SetItemTooltip("One glDrawElementsBaseVertex per visible transparent submesh and face side\n"
+                                      "(back faces, then front faces), sorted back to front");
+            }
             usageRow("Vertices", s.vertices, s.vertexCapacity);
             usageRow("Indices", s.indices, s.indexCapacity);
-            usageRow("Draws", s.draws, s.drawCapacity);
+            usageRow("Commands", s.commands, s.commandCapacity);
             usageRow("Tex layers", s.textureLayers, s.textureLayerCapacity);
             ImGui::TextDisabled("Layer size %dx%d", s.textureSize, s.textureSize);
             ImGui::Text("%zu lights, %zu cluster refs", s.lights, s.clusterRefs);

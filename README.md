@@ -9,7 +9,8 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
   opaque scene is a single `glMultiDrawElementsIndirect` call
 - Lit materials (`.mat`): metallic workflow with GGX specular, Opaque or Transparent
   surfaces (see [Materials](#materials))
-- glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image
+- glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image. Both formats
+  import meshes, materials, skeletons and animation clips (see [Models](#models))
 - Gameplay as C++ systems, plus Unity-style scripts stored as components
   (see [docs/Scripting.md](docs/Scripting.md))
 - Physics on [Jolt](https://github.com/jrouwe/JoltPhysics): box, sphere and capsule
@@ -242,7 +243,32 @@ Roughness = 1 - smoothness, squared for GGX.
 
 Sorting is per object, not per triangle: intersecting transparent objects can sort
 wrong. Sprites are blended after transparent meshes. glTF materials with
-`alphaMode: BLEND` import as transparent.
+`alphaMode: BLEND` and FBX materials with opacity below 1 import as transparent.
+
+## Models
+
+`.glb`, `.gltf`, `.fbx` and `.obj` files load meshes (one per material part, named after
+their node), materials (base color and map, metallic, smoothness, emission, opacity), a
+skeleton for skinned meshes, and every animation clip resampled at 30 fps. An FBX file
+with bones and animation but no meshes loads as **animation only**: its clips play on any
+model whose joints have the same names.
+
+Selecting a model in the Project view shows in the Inspector:
+
+- **Meshes**: name, triangles, material, skinned.
+- **Materials**: one slot per imported material. Putting a `.mat` in a slot replaces that
+  material for every object using the model; empty uses the imported values. The slots are
+  saved next to the model in `<model>.meta`, which moves with it, and whose references
+  follow moved materials.
+- **Extract Materials**: writes a `.mat` per imported material into `<model> Materials/`
+  beside the model and fills the slots with them. Base maps that aren't project files go
+  there too: a copy of the image file the model points at, or a PNG of an embedded one.
+  Files already there are kept, so extracting again doesn't undo edits.
+- **Animation Clips**: name, length, frames. Drag one onto an Animator's Clip or an
+  Animator state; double-click previews it in the Animation Viewer.
+
+Dropping a model file on the editor window imports it and extracts its materials, reading
+the textures from next to the original file.
 
 ## Gameplay
 

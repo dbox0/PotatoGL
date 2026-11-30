@@ -189,6 +189,8 @@ add_library(PotatoEngine STATIC
         src/engine/assets/Material.cpp
         src/engine/assets/Material.h
         src/engine/assets/Model.cpp
+        src/engine/assets/ModelMeta.cpp
+        src/engine/assets/ModelMeta.h
         src/engine/assets/Model.h
         src/engine/assets/Primitives.cpp
         src/engine/assets/Primitives.h
@@ -319,6 +321,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/Editor.cpp
             src/editor/Editor.h
             src/editor/InspectorPanel.cpp
+            src/editor/ModelImport.cpp
+            src/editor/ModelImport.h
             src/editor/InspectorPanel.h
             src/editor/PostProcessPanel.cpp
             src/editor/PostProcessPanel.h

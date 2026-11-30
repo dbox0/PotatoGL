@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include "editor/AssetOps.h"
+#include "editor/ModelImport.h"
 
 #include "engine/anim/AnimAsset.h"
 #include "engine/anim/AnimGraph.h"
@@ -915,6 +916,8 @@ void Editor::handleInspectorRequests(const OverlayContext& context)
     InspectorPanel::Requests requests = m_inspectorPanel.takeRequests();
     for (std::string& error : requests.errors)
         setStatus(std::move(error));
+    if (requests.refreshProject)
+        m_projectPanel.refresh();
     if (!requests.ping.empty())
         m_projectPanel.ping(requests.ping);
     if (!requests.openScene.empty())
@@ -1079,6 +1082,10 @@ void Editor::importDrops(const OverlayContext& context)
             }
             ref = assetops::toRef(*copy);
             ++imported;
+            // Read from the original, whose textures sit next to it
+            if (assetKindOf(ref) == AssetKind::Model &&
+                !modelimport::extractMaterials(context.assets, ref, source, &error))
+                setStatus("Imported " + assetops::displayPath(ref) + ", but its materials weren't: " + error);
         }
         last = ref;
         const AssetKind kind = assetKindOf(ref);

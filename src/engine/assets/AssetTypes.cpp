@@ -59,3 +59,11 @@ const char* assetKindName(AssetKind kind)
     }
     return "File";
 }
+
+AssetKind assetRefKind(std::string_view ref)
+{
+    const std::size_t hash = ref.find('#');
+    if (hash != std::string_view::npos && assetKindOf(ref.substr(0, hash)) == AssetKind::Model)
+        return AssetKind::Animation;
+    return assetKindOf(ref);
+}

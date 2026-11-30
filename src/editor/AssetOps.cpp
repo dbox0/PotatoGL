@@ -361,8 +361,11 @@ int rewriteReferences(const std::string& fromRef, const std::string& toRef)
         if (!it->is_regular_file(ec))
             continue;
         const AssetKind kind = assetKindOf(it->path().generic_string());
+        // A model's .meta names the materials replacing its own
+        const bool modelMeta = it->path().extension() == ".meta" &&
+                               assetKindOf(it->path().stem().generic_string()) == AssetKind::Model;
         if (kind != AssetKind::Scene && kind != AssetKind::Prefab && kind != AssetKind::Material &&
-            kind != AssetKind::Animation && kind != AssetKind::Pose && kind != AssetKind::AnimGraph)
+            kind != AssetKind::Animation && kind != AssetKind::Pose && kind != AssetKind::AnimGraph && !modelMeta)
             continue;
         std::optional<std::string> text = readText(it->path());
         if (!text)

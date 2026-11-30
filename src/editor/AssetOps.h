@@ -49,7 +49,7 @@ bool remove(const fs::path& path, std::string* error);
 std::optional<fs::path> import(const fs::path& source, const fs::path& dir, std::string* error);
 
 // Points every reference to from (or something under it) in the project's .scene,
-// .prefab, .mat, .anim, .pose and .animgraph files at to. Returns the number of files changed.
+// .prefab, .mat, .anim, .pose and .animgraph files and models' .meta files at to. Returns the number of files changed.
 int rewriteReferences(const std::string& fromRef, const std::string& toRef);
 
 // Every asset of kind under the root, as refs, sorted. Folders for AssetKind::Folder

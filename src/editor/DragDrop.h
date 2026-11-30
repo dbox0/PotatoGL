@@ -23,7 +23,7 @@ inline const char* acceptAssetDrop(std::initializer_list<AssetKind> kinds)
     const ImGuiPayload* current = ImGui::GetDragDropPayload();
     if (!current || !current->IsDataType(AssetPayload))
         return nullptr;
-    const AssetKind kind = assetKindOf(static_cast<const char*>(current->Data));
+    const AssetKind kind = assetRefKind(static_cast<const char*>(current->Data));
     bool wanted = false;
     for (const AssetKind k : kinds)
         wanted = wanted || k == kind;

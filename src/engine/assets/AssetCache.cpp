@@ -72,19 +72,75 @@ ModelId AssetCache::model(const std::string& path)
         std::optional<ModelData> data =
             builtin ? makePrimitive(std::string_view(path).substr(BuiltinMeshPrefix.size()))
                     : loadModel(resourcePath(path));
-        if (data)
+        if (data && !data->meshes.empty())
             id = m_renderer->addModel(*data);
-        if (id != InvalidModel && data->skeleton && m_renderer->modelSkinned(id)) {
+        if (data && (id != InvalidModel || data->meshes.empty())) {
+            ModelInfo& info = m_modelInfo[path];
+            info = ModelInfo{};
+            for (const MeshData& mesh : data->meshes)
+                info.meshes.push_back({mesh.name, mesh.vertices.size(), mesh.indices.size() / 3, mesh.material,
+                                       mesh.skinned() && data->skeleton.has_value()});
+            info.materials = data->materials;
+            info.textures = data->textureSources;
+            info.textures.resize(data->textures.size());
+            for (const ClipData& clip : data->clips)
+                info.clips.push_back({clip.name, clip.duration, clip.frameCount});
+            info.joints = data->skeleton ? data->skeleton->jointCount() : 0;
+        }
+        // Animation-only files have no ModelId, but their clips play on skeletons with the same joint names
+        const bool animated = id != InvalidModel ? m_renderer->modelSkinned(id) : data && data->meshes.empty();
+        if (data && data->skeleton && animated) {
             Animation& animation = m_animations[path];
             animation.skeleton = std::make_shared<const SkeletonData>(std::move(*data->skeleton));
             for (ClipData& clip : data->clips)
                 animation.clips.push_back(std::make_shared<const ClipData>(std::move(clip)));
         }
     }
-    if (id == InvalidModel)
+    if (id == InvalidModel && !m_animations.contains(path))
         std::fprintf(stderr, "Failed to load model '%s'\n", path.c_str());
     m_models.emplace(path, id);
+    if (id != InvalidModel && !path.starts_with(BuiltinMeshPrefix)) {
+        m_modelMetas[path] = loadModelMeta(resourcePath(path));
+        applyModelMeta(path);
+    }
     return id;
+}
+
+const AssetCache::ModelInfo* AssetCache::modelInfo(const std::string& path)
+{
+    model(path);
+    const auto it = m_modelInfo.find(path);
+    return it == m_modelInfo.end() ? nullptr : &it->second;
+}
+
+const ModelMeta& AssetCache::modelMeta(const std::string& path)
+{
+    model(path);
+    return m_modelMetas[path];
+}
+
+void AssetCache::applyModelMeta(const std::string& path)
+{
+    const auto model = m_models.find(path);
+    const auto info = m_modelInfo.find(path);
+    if (!m_renderer || model == m_models.end() || model->second == InvalidModel || info == m_modelInfo.end())
+        return;
+    const ModelMeta& meta = m_modelMetas[path];
+    std::vector<MaterialId> materials(info->second.materials.size(), InvalidMaterial);
+    for (std::size_t i = 0; i < materials.size(); ++i) {
+        const std::string& ref = meta.materialFor(i, info->second.materials[i].name);
+        if (!ref.empty())
+            materials[i] = material(ref);
+    }
+    m_renderer->setModelMaterials(model->second, materials);
+}
+
+bool AssetCache::setModelMeta(const std::string& path, const ModelMeta& meta, bool save)
+{
+    model(path);
+    m_modelMetas[path] = meta;
+    applyModelMeta(path);
+    return !save || saveModelMeta(resourcePath(path), meta);
 }
 
 std::shared_ptr<const SkeletonData> AssetCache::skeleton(const std::string& modelPath)
@@ -411,6 +467,14 @@ void AssetCache::rename(const std::string& from, const std::string& to)
             m_spriteInfo[entry.id] = &entry.info;
     }
     renameKeys(m_models, from, to);
+    renameKeys(m_modelInfo, from, to);
+    renameKeys(m_modelMetas, from, to);
+    for (auto& [path, meta] : m_modelMetas) {
+        for (ModelMeta::Remap& remap : meta.materials) {
+            if (pathIsUnder(remap.material, from))
+                remap.material = rebasePath(remap.material, from, to);
+        }
+    }
     renameKeys(m_animations, from, to);
     renameKeys(m_animFiles, from, to);
     // Graphs name their clips: reloaded from their files, whose references the editor rewrites

@@ -3,6 +3,7 @@
 #include "editor/AssetOps.h"
 #include "editor/DragDrop.h"
 #include "editor/EditCommands.h"
+#include "editor/ModelImport.h"
 #include "editor/ProjectPanel.h"
 #include "editor/ThumbnailCache.h"
 
@@ -1008,14 +1009,11 @@ void InspectorPanel::drawAsset(const std::string& ref, AssetCache& assets, Thumb
         break;
     }
     case AssetKind::Model:
+        drawModel(ref, assets, thumbnails);
+        break;
     case AssetKind::Prefab:
-        if (kind == AssetKind::Model)
-            drawPreview(thumbnails, ref, kind, previewSize);
-        if (kind == AssetKind::Prefab && ImGui::Button("Open Prefab", ImVec2(-1.0f, 0.0f)))
+        if (ImGui::Button("Open Prefab", ImVec2(-1.0f, 0.0f)))
             m_requests.openPrefab = ref;
-        if (kind == AssetKind::Model && assets.skeleton(ref) &&
-            ImGui::Button("Open in Animation Viewer", ImVec2(-1.0f, 0.0f)))
-            m_requests.openAnimationViewer = Requests::Viewer{ref, {}, {}};
         if (ImGui::Button("Add to Scene", ImVec2(-1.0f, 0.0f)))
             m_requests.instantiate = ref;
         ImGui::TextDisabled("Or drag it into the Scene view or the Hierarchy");
@@ -1046,6 +1044,149 @@ void InspectorPanel::drawAsset(const std::string& ref, AssetCache& assets, Thumb
         ImGui::EndChild();
         break;
     }
+    }
+}
+
+// Preview, then what the file holds: meshes, materials (each can be replaced by a .mat asset,
+// saved in the model's .meta) and animation clips (dragged onto Animators and Animator states)
+void InspectorPanel::drawModel(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails)
+{
+    const AssetCache::ModelInfo* info = assets.modelInfo(ref);
+    if (!info) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Can't read this model");
+        return;
+    }
+    const bool hasMeshes = !info->meshes.empty();
+    if (hasMeshes) {
+        drawPreview(thumbnails, ref, AssetKind::Model, std::min(ImGui::GetContentRegionAvail().x, 256.0f));
+        if (info->joints > 0 && ImGui::Button("Open in Animation Viewer", ImVec2(-1.0f, 0.0f)))
+            m_requests.openAnimationViewer = Requests::Viewer{ref, {}, {}};
+        if (ImGui::Button("Add to Scene", ImVec2(-1.0f, 0.0f)))
+            m_requests.instantiate = ref;
+        ImGui::TextDisabled("Or drag it into the Scene view or the Hierarchy");
+    } else {
+        ImGui::TextWrapped("Animation only: its clips play on any model whose skeleton has the same joint names.");
+    }
+    if (info->joints > 0)
+        ImGui::TextDisabled("Skeleton: %zu joints", info->joints);
+
+    const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+                                       ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
+    const auto tableHeight = [](std::size_t rows) {
+        return ImVec2(0.0f, ImGui::GetFrameHeightWithSpacing() * static_cast<float>(std::min<std::size_t>(rows, 8) + 1));
+    };
+
+    if (hasMeshes) {
+        std::size_t vertices = 0, triangles = 0;
+        for (const AssetCache::ModelInfo::Mesh& mesh : info->meshes) {
+            vertices += mesh.vertices;
+            triangles += mesh.triangles;
+        }
+        ImGui::SeparatorText(("Meshes (" + std::to_string(info->meshes.size()) + ")").c_str());
+        ImGui::TextDisabled("%zu vertices, %zu triangles", vertices, triangles);
+        if (ImGui::BeginTable("##meshes", 4, tableFlags, tableHeight(info->meshes.size()))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Mesh", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+            ImGui::TableSetupColumn("Tris", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Material", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableSetupColumn("Skin", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            for (const AssetCache::ModelInfo::Mesh& mesh : info->meshes) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(mesh.name.empty() ? "(unnamed)" : mesh.name.c_str());
+                ImGui::SetItemTooltip("%s\n%zu vertices, %zu triangles", mesh.name.c_str(), mesh.vertices, mesh.triangles);
+                ImGui::TableNextColumn();
+                ImGui::Text("%zu", mesh.triangles);
+                ImGui::TableNextColumn();
+                const bool known = mesh.material >= 0 && static_cast<std::size_t>(mesh.material) < info->materials.size();
+                ImGui::TextUnformatted(known ? info->materials[static_cast<std::size_t>(mesh.material)].name.c_str()
+                                             : "Default");
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(mesh.skinned ? "yes" : "");
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    if (!info->materials.empty()) {
+        ImGui::SeparatorText(("Materials (" + std::to_string(info->materials.size()) + ")").c_str());
+        ImGui::TextWrapped("Each imported material can be replaced by a material asset. Empty: the "
+                           "imported values are used.");
+        ModelMeta meta = assets.modelMeta(ref);
+        bool changed = false;
+        ImGui::PushItemWidth(-110.0f);
+        for (std::size_t i = 0; i < info->materials.size(); ++i) {
+            const MaterialData& imported = info->materials[i];
+            ImGui::PushID(static_cast<int>(i));
+            std::string value = meta.materialFor(i, imported.name);
+            const std::string label = imported.name.empty() ? "Material " + std::to_string(i) : imported.name;
+            if (assetSlot(label.c_str(), AssetKind::Material, value)) {
+                meta.setMaterial(i, imported.name, value);
+                changed = true;
+            }
+            if (ImGui::BeginItemTooltip()) {
+                const glm::vec3 c = glm::vec3(imported.baseColor);
+                ImGui::Text("Imported: %s", label.c_str());
+                ImGui::Text("Base color (linear) %.2f %.2f %.2f, alpha %.2f", c.r, c.g, c.b, imported.baseColor.a);
+                ImGui::Text("Metallic %.2f, smoothness %.2f%s", imported.metallic, imported.smoothness,
+                            imported.transparent ? ", transparent" : "");
+                const bool textured =
+                    imported.texture >= 0 && static_cast<std::size_t>(imported.texture) < info->textures.size();
+                if (textured)
+                    ImGui::Text("Base map: %s", info->textures[static_cast<std::size_t>(imported.texture)].name.c_str());
+                ImGui::EndTooltip();
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopItemWidth();
+        if (changed) {
+            if (!assets.setModelMeta(ref, meta, true))
+                m_requests.errors.push_back("Can't save " + assetops::displayPath(ref) + ".meta");
+            thumbnails.invalidate(ref);
+        }
+        if (ImGui::Button("Extract Materials", ImVec2(-1.0f, 0.0f))) {
+            std::string error;
+            if (!modelimport::extractMaterials(assets, ref, {}, &error))
+                m_requests.errors.push_back("Can't extract materials: " + error);
+            thumbnails.invalidate(ref);
+            m_requests.refreshProject = true;
+        }
+        ImGui::SetItemTooltip("Writes a .mat for each imported material (and its texture) into\n\"%s Materials\" "
+                              "next to the model, and uses them.\nExisting files there are kept.",
+                              fs::path(ref).stem().string().c_str());
+    }
+
+    if (!info->clips.empty()) {
+        ImGui::SeparatorText(("Animation Clips (" + std::to_string(info->clips.size()) + ")").c_str());
+        ImGui::TextDisabled(hasMeshes ? "Drag one onto an Animator; double-click to preview it"
+                                      : "Drag one onto an Animator or an Animator state");
+        if (ImGui::BeginTable("##clips", 3, tableFlags, tableHeight(info->clips.size()))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Clip", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+            ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Frames", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableHeadersRow();
+            for (const AssetCache::ModelInfo::Clip& clip : info->clips) {
+                const std::string clipRef = ref + "#" + clip.name;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Selectable(clip.name.c_str(), false,
+                                  ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick);
+                if (hasMeshes && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    m_requests.openAnimationViewer = Requests::Viewer{ref, {}, clipRef};
+                if (ImGui::BeginDragDropSource()) {
+                    setAssetPayload(clipRef);
+                    ImGui::Text("%s", clip.name.c_str());
+                    ImGui::EndDragDropSource();
+                }
+                ImGui::TableNextColumn();
+                ImGui::Text("%.2f s", clip.duration);
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", clip.frames);
+            }
+            ImGui::EndTable();
+        }
     }
 }
 

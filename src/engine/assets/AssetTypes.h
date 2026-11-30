@@ -31,4 +31,6 @@ enum class AssetKind
 
 // By extension, case-insensitive; Other for unknown files. Never returns Folder.
 AssetKind assetKindOf(std::string_view path);
+// Like assetKindOf, but a clip embedded in a model ("assets/Robot.glb#Run") is an Animation
+AssetKind assetRefKind(std::string_view ref);
 const char* assetKindName(AssetKind kind);

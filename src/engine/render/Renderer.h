@@ -58,7 +58,12 @@ public:
         GLsizeiptr indices, indexCapacity;
         GLsizeiptr instances;
         GLsizeiptr visibleInstances;  // after frustum culling, last view rendered; -1: counted on the GPU
-        GLsizeiptr draws, drawCapacity;
+        // Last view rendered, lit pass. Commands: one per mesh with instances (all of them when
+        // culled on the GPU), executed by at most two glMultiDrawElementsIndirect calls
+        // (static, skinned). Transparent calls: one glDrawElementsBaseVertex per face side.
+        GLsizeiptr commands, commandCapacity;
+        int multiDrawCalls;
+        std::size_t transparentCalls;
         GLsizei textureLayers, textureLayerCapacity, textureSize;
         std::size_t models;
         std::size_t materials;
@@ -129,6 +134,7 @@ private:
     {
         MeshRange range;
         MaterialId material;
+        int materialSlot = -1;  // the model's imported material it uses; -1 = DefaultMaterial
         bool bindPose = false;  // static copy of a skinned submesh, drawn by plain instances only
     };
 
@@ -165,6 +171,7 @@ private:
         GLuint indexCount;
         GLuint vertexOffset;  // into the model's skinned vertices
         MaterialId material;
+        int materialSlot = -1;
     };
 
     struct Skin
@@ -238,6 +245,7 @@ private:
         GLuint skinnedVertices = 0;
         std::uint32_t jointCount = 0;
         std::vector<glm::vec4> bindPalette;  // three rows per joint
+        std::vector<MaterialId> importedMaterials;  // one per ModelData::materials entry
     };
 
     std::vector<Submesh> m_submeshes;
@@ -281,7 +289,8 @@ private:
     glm::mat4 m_culledViewProj{1.0f};
     GLsizeiptr m_culledInstances = 0;
     GLsizeiptr m_statVisible = 0;
-    GLsizei m_statDraws = 0;
+    GLsizei m_statDraws = 0;  // indirect commands
+    int m_statMultiDraws = 0;
     std::size_t m_statTransparent = 0;
     // Swapped in by renderPreview so it doesn't disturb the scene's instances and lights
     std::vector<std::uint32_t> m_previewSubmesh;
@@ -398,6 +407,10 @@ public:
     // Model space; zero-sized for an unknown model. Skinned models: bind pose.
     Bounds modelBounds(ModelId model) const;
     bool modelSkinned(ModelId model) const { return model < m_models.size() && m_models[model].skinnedCount > 0; }
+
+    // Replaces the model's imported materials, by their index in ModelData::materials, for every
+    // instance that doesn't override them. InvalidMaterial (or past the end) keeps the imported one.
+    void setModelMaterials(ModelId model, std::span<const MaterialId> materials);
 
     // sRGB RGBA8, scaled to the texture array's layer size. Returns the layer.
     GLuint addTexture(const ImageData& image);

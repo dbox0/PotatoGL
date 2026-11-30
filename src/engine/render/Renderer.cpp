@@ -213,6 +213,7 @@ ModelId Renderer::addModel(const ModelData& model)
             continue;
         const bool hasMaterial = mesh.material >= 0 && static_cast<std::size_t>(mesh.material) < materials.size();
         const MaterialId material = hasMaterial ? materials[static_cast<std::size_t>(mesh.material)] : DefaultMaterial;
+        const int slot = hasMaterial ? mesh.material : -1;
         const bool skinned = skeleton && mesh.skinned() && mesh.joints.size() == mesh.vertices.size() &&
                              mesh.weights.size() == mesh.vertices.size();
 
@@ -241,12 +242,12 @@ ModelId Renderer::addModel(const ModelData& model)
             bounds.min = glm::min(bounds.min, v.position);
             bounds.max = glm::max(bounds.max, v.position);
         }
-        m_submeshes.push_back({m_geometry.addMesh(vertices, mesh.indices), material, skinned});
+        m_submeshes.push_back({m_geometry.addMesh(vertices, mesh.indices), material, slot, skinned});
 
         if (skinned) {
             const GLuint firstIndex = m_skinned.addIndices(mesh.indices);
             m_skinnedSubmeshes.push_back({firstIndex, static_cast<GLuint>(mesh.indices.size()),
-                                          static_cast<GLuint>(skinVertices.size()), material});
+                                          static_cast<GLuint>(skinVertices.size()), material, slot});
             skinVertices.insert(skinVertices.end(), mesh.vertices.begin(), mesh.vertices.end());
             skinJoints.insert(skinJoints.end(), mesh.joints.begin(), mesh.joints.end());
             skinWeights.insert(skinWeights.end(), mesh.weights.begin(), mesh.weights.end());
@@ -264,8 +265,31 @@ ModelId Renderer::addModel(const ModelData& model)
         entry.jointCount = 0;
     }
     entry.bounds = bounds;
+    entry.importedMaterials = std::move(materials);
     m_models.push_back(std::move(entry));
     return static_cast<ModelId>(m_models.size() - 1);
+}
+
+void Renderer::setModelMaterials(ModelId model, std::span<const MaterialId> materials)
+{
+    if (model >= m_models.size())
+        return;
+    const ModelEntry& entry = m_models[model];
+    const auto pick = [&](int slot) {
+        if (slot < 0)
+            return DefaultMaterial;
+        const auto i = static_cast<std::size_t>(slot);
+        const bool replaced = i < materials.size() && materials[i] < m_materials.size();
+        return replaced ? materials[i] : entry.importedMaterials[i];
+    };
+    for (std::uint32_t i = 0; i < entry.submeshCount; ++i) {
+        Submesh& submesh = m_submeshes[entry.firstSubmesh + i];
+        submesh.material = pick(submesh.materialSlot);
+    }
+    for (std::uint32_t i = 0; i < entry.skinnedCount; ++i) {
+        SkinnedSubmesh& submesh = m_skinnedSubmeshes[entry.firstSkinned + i];
+        submesh.material = pick(submesh.materialSlot);
+    }
 }
 
 static constexpr std::uint32_t SkinIndexBits = 20;
@@ -1000,6 +1024,7 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
     cull(viewProj, false);
     m_statVisible = m_culledInstances;
     m_statDraws = m_indirect.size() + m_skinnedIndirect.size();
+    m_statMultiDraws = (m_indirect.size() > 0 ? 1 : 0) + (m_skinnedIndirect.size() > 0 ? 1 : 0);
 
     scene->bindHdr();
     glViewport(0, 0, width, height);
@@ -1124,6 +1149,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skinnedBoxes.swap(m_previewSkinnedBoxes);
     const GLsizeiptr statVisible = m_statVisible;
     const GLsizei statDraws = m_statDraws;
+    const int statMultiDraws = m_statMultiDraws;
     const std::size_t statTransparent = m_statTransparent;
     m_previewSkinnedRanges.clear();
     m_previewSkinnedDraws.clear();
@@ -1172,6 +1198,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skinnedBoxes.swap(m_previewSkinnedBoxes);
     m_statVisible = statVisible;
     m_statDraws = statDraws;
+    m_statMultiDraws = statMultiDraws;
     m_statTransparent = statTransparent;
     m_skinnedRanges.swap(m_previewSkinnedRanges);
     m_skinnedDraws.swap(m_previewSkinnedDraws);
@@ -1330,8 +1357,10 @@ Renderer::Stats Renderer::stats() const
     s.indexCapacity = m_geometry.indexCapacity();
     s.instances = static_cast<GLsizeiptr>(m_draws.size());
     s.visibleInstances = m_statVisible;
-    s.draws = m_statDraws;
-    s.drawCapacity = m_indirect.capacity();
+    s.commands = m_statDraws;
+    s.multiDrawCalls = m_statMultiDraws;
+    s.transparentCalls = m_statTransparent * 2;  // back faces, then front faces
+    s.commandCapacity = m_indirect.capacity();
     s.textureLayers = m_textures.layerCount();
     s.textureLayerCapacity = m_textures.layerCapacity();
     s.textureSize = m_textures.layerSize();

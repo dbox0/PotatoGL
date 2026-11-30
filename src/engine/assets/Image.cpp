@@ -1,6 +1,7 @@
 #include "Image.h"
 
 #include <stb_image.h>
+#include <stb_image_write.h>
 
 #include <cstdio>
 
@@ -32,4 +33,12 @@ std::optional<ImageData> loadImageFromMemory(const unsigned char* data, std::siz
     int w, h, channels;
     unsigned char* pixels = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &channels, 4);
     return takePixels(pixels, w, h);
+}
+
+bool savePng(const std::string& path, const ImageData& image)
+{
+    if (image.width <= 0 || image.height <= 0 ||
+        image.rgba.size() < static_cast<std::size_t>(image.width) * image.height * 4)
+        return false;
+    return stbi_write_png(path.c_str(), image.width, image.height, 4, image.rgba.data(), image.width * 4) != 0;
 }

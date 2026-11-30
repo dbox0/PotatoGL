@@ -37,6 +37,7 @@ public:
             std::string clip;
         };
         std::optional<Viewer> openAnimationViewer;
+        bool refreshProject = false;  // files were written; rescan the Project view
         std::vector<std::string> errors;
     };
 
@@ -87,6 +88,7 @@ private:
     void drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components);
     void drawAsset(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails);
     void drawMaterial(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails);
+    void drawModel(const std::string& ref, AssetCache& assets, ThumbnailCache& thumbnails);
     void saveMaterial(AssetCache& assets);
 
 public:

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "engine/assets/Material.h"
+#include "engine/assets/Model.h"
+#include "engine/assets/ModelMeta.h"
 #include "engine/assets/SpriteMeta.h"
 #include "engine/render/Renderer.h"
 
@@ -30,6 +32,30 @@ public:
         SpriteMeta meta;
     };
 
+    // What a model file holds, kept after its data went to the renderer
+    struct ModelInfo
+    {
+        struct Mesh
+        {
+            std::string name;
+            std::size_t vertices = 0;
+            std::size_t triangles = 0;
+            int material = -1;  // index into materials; -1 = the renderer's default
+            bool skinned = false;
+        };
+        struct Clip
+        {
+            std::string name;
+            float duration = 0.0f;
+            std::uint32_t frames = 0;
+        };
+        std::vector<Mesh> meshes;  // empty for an animation-only file
+        std::vector<MaterialData> materials;
+        std::vector<TextureSource> textures;  // MaterialData::texture indexes these
+        std::vector<Clip> clips;
+        std::size_t joints = 0;
+    };
+
 private:
     struct Texture2D
     {
@@ -53,6 +79,9 @@ private:
 
     Renderer* m_renderer = nullptr;
     std::unordered_map<std::string, ModelId> m_models;
+    std::unordered_map<std::string, ModelInfo> m_modelInfo;  // models that loaded
+    std::unordered_map<std::string, ModelMeta> m_modelMetas;
+    void applyModelMeta(const std::string& path);
     std::unordered_map<std::string, Animation> m_animations;  // by model path; skinned models only
     std::unordered_map<std::string, std::shared_ptr<const ClipData>> m_animFiles;  // .anim; nullptr = failed
     std::uint64_t m_clipVersion = 1;
@@ -86,6 +115,14 @@ public:
 
     // path is relative to the resource dir, or "builtin:<name>" (Primitives.h); InvalidModel if it can't be loaded
     ModelId model(const std::string& path);
+    // The model's meshes, materials and clips, loading it first; nullptr if it can't be loaded.
+    // An animation-only file (a skeleton and clips, no meshes) has info but no ModelId.
+    const ModelInfo* modelInfo(const std::string& path);
+    // Its .meta: which imported materials are replaced by .mat assets
+    const ModelMeta& modelMeta(const std::string& path);
+    // Applies right away to everything drawing the model; save also writes the .meta
+    bool setModelMeta(const std::string& path, const ModelMeta& meta, bool save);
+
     // A loaded model's bounds in its own space; false if it isn't loaded or is empty
     bool modelBounds(ModelId model, glm::vec3& min, glm::vec3& max) const;
     // A skinned model's skeleton, loading the model first; nullptr if it has none

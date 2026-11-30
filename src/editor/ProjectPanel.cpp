@@ -299,6 +299,8 @@ void ProjectPanel::commitRename()
 
 void ProjectPanel::moveInto(const std::string& ref, const fs::path& folder)
 {
+    if (ref.find('#') != std::string::npos)
+        return;  // a clip inside a model, dragged from the Inspector
     const fs::path from = assetops::fromRef(ref);
     if (from.parent_path() == folder.lexically_normal() || from == folder.lexically_normal())
         return;
