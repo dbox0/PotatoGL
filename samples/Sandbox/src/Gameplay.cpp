@@ -1,27 +1,15 @@
 #include "Gameplay.h"
 
-#include "game/Components.h"
-#include "game/Systems.h"
-#include "game/scripts/Rotator.h"
+#include "Components.h"
+#include "Systems.h"
+#include "scripts/Rotator.h"
 
-#include "engine/core/Paths.h"
-#include "engine/reflect/ComponentRegistry.h"
-#include "engine/render/Renderer.h"
-#include "engine/scene/Camera.h"
-#include "engine/scene/Prefab.h"
-#include "engine/scene/Scene.h"
-#include "engine/scene/SceneSerializer.h"
-#include "engine/scene/Transform.h"
-
-#include <algorithm>
-#include <cstdio>
 #include <string>
 
-static constexpr const char* MainScene = "assets/Scenes/Main.scene";
-
 // Used when there's no saved scene yet; save it from the editor to start editing it
-static void buildDefaultScene(Scene& scene)
+void Gameplay::buildDefaultScene(const potato::GameContext& context)
 {
+    Scene& scene = context.scene;
     entt::registry& registry = scene.registry();
     const std::string duckMesh = "assets/Duck.glb";
     const entt::entity ducks = scene.createGameObject("Ducks");
@@ -55,55 +43,17 @@ static void buildDefaultScene(Scene& scene)
     registry.emplace<CameraComponent>(mainCamera);
 }
 
-bool Gameplay::init(const GameContext& context)
+bool Gameplay::init(const potato::GameContext& context)
 {
-    Scene& scene = context.scene;
-
     registerGameComponents(context.components);
-    m_scripts = std::make_unique<ScriptRunner>(scene, context.components);
-    m_scripts->registerAll();
-
-    const std::string path = resourcePath(MainScene);
-    std::string error;
-    if (!loadSceneFile(scene, context.components, path, &error)) {
-        std::printf("No scene loaded (%s), building the default one\n", error.c_str());
-        buildDefaultScene(scene);
-        scene.setPath(path);
-    }
-    refreshPrefabInstances(scene, context.components);
-
-    context.camera.getTransform().setPos({0.0f, 12.0f, 22.0f});
-    context.camera.getTransform().lookAt({0.0f, 0.0f, 0.0f});
     return true;
 }
 
-// Gameplay runs at a fixed 60 Hz regardless of frame rate. The clamp stops a long stall
-// from triggering a burst of catch-up steps.
-void Gameplay::update(const GameContext& context, float dt)
-{
-    m_scripts->update(dt);
-
-    m_accumulator = std::min(m_accumulator + dt, 0.25f);
-    while (m_accumulator >= FixedStep) {
-        fixedUpdate(context, FixedStep);
-        m_accumulator -= FixedStep;
-    }
-
-    m_scripts->lateUpdate(dt);
-}
-
-void Gameplay::fixedUpdate(const GameContext& context, float dt)
+// Runs before the scripts' onFixedUpdate; the engine destroys Dead entities after both
+void Gameplay::fixedUpdate(const potato::GameContext& context, float dt)
 {
     entt::registry& registry = context.scene.registry();
     movementSystem(registry, dt);
     spinSystem(registry, dt);
     lifetimeSystem(registry, dt);
-    m_scripts->fixedUpdate(dt);
-    cleanupSystem(context.scene);
-}
-
-// Entities belong to the Scene and models to the Renderer; only the script hooks are ours
-void Gameplay::shutdown(const GameContext&)
-{
-    m_scripts.reset();
 }

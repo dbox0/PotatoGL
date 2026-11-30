@@ -1,5 +1,6 @@
 #include "AnimAsset.h"
 
+#include <entt/core/hashed_string.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -107,6 +108,30 @@ glm::quat sampleKeys(const std::vector<Key<glm::quat>>& keys, float frame, const
     return len > 1e-8f ? q / len : glm::identity<glm::quat>();
 }
 
+void sortEvents(std::vector<AuthoredEvent>& events)
+{
+    std::stable_sort(events.begin(), events.end(),
+                     [](const AuthoredEvent& a, const AuthoredEvent& b) { return a.frame < b.frame; });
+}
+
+static std::vector<ClipEvent> bakeEvents(const std::vector<AuthoredEvent>& events, float rate, float duration)
+{
+    std::vector<ClipEvent> out;
+    out.reserve(events.size());
+    for (const AuthoredEvent& e : events) {
+        if (e.name.empty())
+            continue;
+        ClipEvent baked;
+        baked.time = std::clamp(e.frame / rate, 0.0f, duration);
+        baked.name = e.name;
+        baked.hash = entt::hashed_string::value(e.name.data(), e.name.size());
+        baked.value = e.value;
+        out.push_back(std::move(baked));
+    }
+    std::stable_sort(out.begin(), out.end(), [](const ClipEvent& a, const ClipEvent& b) { return a.time < b.time; });
+    return out;
+}
+
 ClipData bakeClip(const AuthoredClip& authored, const SkeletonData& skeleton, std::string name)
 {
     ClipData clip;
@@ -183,6 +208,7 @@ ClipData bakeClip(const AuthoredClip& authored, const SkeletonData& skeleton, st
         clip.tracks.push_back(b.track);
     }
     clip.frames.resize(static_cast<std::size_t>(frames) * clip.frameStride);
+    clip.events = bakeEvents(authored.events, clip.rate, clip.duration);
     for (const Built& b : built) {
         std::uint32_t offset = b.track.offset;
         for (int slot = 0; slot < 3; ++slot) {
@@ -358,6 +384,12 @@ std::string saveAnimText(const AuthoredClip& clip, const ClipData& baked)
         tracks.push_back(std::move(jt));
     }
     root["tracks"] = std::move(tracks);
+    if (!clip.events.empty()) {
+        json events = json::array();
+        for (const AuthoredEvent& e : clip.events)
+            events.push_back(json{{"frame", jsonFloat(e.frame)}, {"name", e.name}, {"value", jsonFloat(e.value)}});
+        root["events"] = std::move(events);
+    }
 
     json bakedJson;
     bakedJson["frameCount"] = baked.frameCount;
@@ -385,6 +417,25 @@ static bool fail(std::string* error, const std::string& message)
     if (error)
         *error = message;
     return false;
+}
+
+static std::vector<AuthoredEvent> readEvents(const json& root)
+{
+    std::vector<AuthoredEvent> events;
+    const auto it = root.find("events");
+    if (it == root.end() || !it->is_array())
+        return events;
+    for (const json& e : *it) {
+        if (!e.is_object())
+            continue;
+        AuthoredEvent event;
+        event.frame = std::max(e.value("frame", 0.0f), 0.0f);
+        event.name = e.value("name", "");
+        event.value = e.value("value", 0.0f);
+        events.push_back(std::move(event));
+    }
+    sortEvents(events);
+    return events;
 }
 
 template<typename T, int N>
@@ -437,6 +488,7 @@ bool loadAnimText(std::string_view text, AuthoredClip* keys, ClipData* baked, co
                 clip.tracks.push_back(std::move(track));
             }
         }
+        clip.events = readEvents(root);
         *keys = std::move(clip);
     }
 
@@ -468,6 +520,7 @@ bool loadAnimText(std::string_view text, AuthoredClip* keys, ClipData* baked, co
         }
         if (clip.frames.size() != static_cast<std::size_t>(clip.frameCount) * clip.frameStride)
             return fail(error, "baked frames don't match their size");
+        clip.events = bakeEvents(readEvents(root), clip.rate, clip.duration);
         for (const ClipData::Track& track : clip.tracks) {
             const std::uint32_t floatsUsed = (track.animated & 1 ? 3 : 0) + (track.animated & 2 ? 4 : 0) + (track.animated & 4 ? 3 : 0);
             if (track.offset + floatsUsed > clip.frameStride)

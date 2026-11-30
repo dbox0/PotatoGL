@@ -5,11 +5,13 @@
 #include "engine/app/Game.h"
 #include "engine/app/Overlay.h"
 #include "engine/app/PlayMode.h"
+#include "engine/app/ProjectConfig.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/render/Renderer.h"
 #include "engine/render/UIRenderer.h"
 #include "engine/scene/Camera.h"
 #include "engine/scene/Scene.h"
+#include "engine/script/ScriptRunner.h"
 #include "engine/ui/UiSystems.h"
 
 #include <SDL3/SDL.h>
@@ -30,9 +32,12 @@ private:
     std::unique_ptr<Overlay> m_overlay;
     std::unique_ptr<Game> m_game;
     Scene m_scene;
+    std::unique_ptr<ScriptRunner> m_scripts;  // after m_scene: disconnects from its registry first
+    float m_fixedAccumulator = 0.0f;
     UiBarSystem m_uiBars;  // after m_scene: disconnects from its bus first
     PlayMode m_playMode = PlayMode::Play;
     PlayMode m_lastPlayMode = PlayMode::Play;
+    PlayMode m_timePlayMode = PlayMode::Edit;  // for spotting Play starting, to reset Time
     bool m_animationPreview = false;
     int m_fbWidth = 1;
     int m_fbHeight = 1;
@@ -46,6 +51,9 @@ private:
         return {*m_renderer, *m_ui, m_assets, m_scene, m_camera, m_controller, m_components, m_playMode, m_animationPreview};
     }
     Scene& activeScene();
+    void loadStartupScene(const std::string& scene);
+    void updateGameplay(float dt);
+    void lateUpdateGameplay(float dt);
     void updateAnimators(Scene& scene, float dt);
     void syncRenderInstances(Scene& scene);
     void syncRenderLights(const Scene& scene);
@@ -65,6 +73,6 @@ public:
     void setOverlay(std::unique_ptr<Overlay> overlay) { m_overlay = std::move(overlay); }
     void setGame(std::unique_ptr<Game> game)          { m_game = std::move(game); }
 
-    bool init(const char* title, int width, int height);
+    bool init(const ProjectConfig& project);
     void run();
 };

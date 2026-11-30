@@ -1,12 +1,18 @@
 #version 430 core
 layout(binding = 0) uniform sampler2D uScene;  // linear HDR
 uniform float uExposure;
+uniform int uTonemapper;  // 0 = ACES, 1 = Reinhard, 2 = none (clamp)
+uniform bool uFxaa;
 uniform vec2 uInvOutputSize;  // the scene may be smaller: it is upscaled here
 out vec4 FragColor;
 
-// ACES filmic fit (Narkowicz 2015)
 vec3 tonemap(vec3 c) {
     c *= uExposure;
+    if (uTonemapper == 1)
+        return c / (1.0 + c);
+    if (uTonemapper == 2)
+        return clamp(c, 0.0, 1.0);
+    // ACES filmic fit (Narkowicz 2015)
     return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
 }
 
@@ -25,6 +31,10 @@ void main() {
     vec2 uv = gl_FragCoord.xy * uInvOutputSize;
 
     vec3 rgbM = fetch(uv);
+    if (!uFxaa) {
+        FragColor = vec4(rgbM, 1.0);
+        return;
+    }
     float lM = luma(rgbM);
     float lNW = luma(fetch(uv + vec2(-1.0, -1.0) * texel));
     float lNE = luma(fetch(uv + vec2( 1.0, -1.0) * texel));

@@ -32,6 +32,10 @@ bool validName(const std::string& name);
 
 std::optional<fs::path> createFolder(const fs::path& dir, std::string* error);
 std::optional<fs::path> createMaterial(const fs::path& dir, std::string* error);
+// Why name can't be a script's type name ("" if it can): it must be a C++ identifier
+std::string scriptNameProblem(const std::string& name);
+// dir/name.h and dir/name.cpp from the script template; fails if either exists. Returns the .cpp.
+std::optional<fs::path> createScript(const fs::path& dir, const std::string& name, std::string* error);
 bool writeText(const fs::path& path, const std::string& text, std::string* error);
 std::optional<std::string> readText(const fs::path& path, std::size_t maxBytes = SIZE_MAX);
 
@@ -45,7 +49,7 @@ bool remove(const fs::path& path, std::string* error);
 std::optional<fs::path> import(const fs::path& source, const fs::path& dir, std::string* error);
 
 // Points every reference to from (or something under it) in the project's .scene,
-// .prefab and .mat files at to. Returns the number of files changed.
+// .prefab, .mat, .anim, .pose and .animgraph files at to. Returns the number of files changed.
 int rewriteReferences(const std::string& fromRef, const std::string& toRef);
 
 // Every asset of kind under the root, as refs, sorted. Folders for AssetKind::Folder

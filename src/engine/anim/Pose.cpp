@@ -135,6 +135,88 @@ void sampleClip(const ClipData& clip, std::span<const std::int16_t> binding, flo
     }
 }
 
+glm::vec3 sampleTrackTranslation(const ClipData& clip, std::size_t track, float time)
+{
+    if (track >= clip.tracks.size())
+        return glm::vec3(0.0f);
+    const ClipData::Track& t = clip.tracks[track];
+    if (!(t.animated & ClipData::Translation) || clip.frameCount == 0)
+        return t.constant.t;
+    const float last = static_cast<float>(clip.frameCount - 1);
+    const float f = std::clamp(time * clip.rate, 0.0f, last);
+    const auto i = static_cast<std::uint32_t>(f);
+    const std::uint32_t i1 = std::min(i + 1, clip.frameCount - 1);
+    const float* a = clip.frames.data() + static_cast<std::size_t>(i) * clip.frameStride + t.offset;
+    const float* b = clip.frames.data() + static_cast<std::size_t>(i1) * clip.frameStride + t.offset;
+    return lerp3(a, b, f - static_cast<float>(i));
+}
+
+// Across clips neighbouring rotations can be in opposite hemispheres
+static glm::quat nlerpShortest(const glm::quat& a, const glm::quat& b, float t)
+{
+    const float sign = glm::dot(a, b) < 0.0f ? -1.0f : 1.0f;
+    const glm::quat q = a * (1.0f - t) + b * (t * sign);
+    const float len2 = glm::dot(q, q);
+    return len2 > 1e-12f ? q * (1.0f / std::sqrt(len2)) : a;
+}
+
+void blendPoses(Pose& a, const Pose& b, float w)
+{
+    if (w <= 0.0f)
+        return;
+    const std::size_t count = std::min(a.t.size(), b.t.size());
+    if (w >= 1.0f) {
+        std::copy_n(b.t.begin(), count, a.t.begin());
+        std::copy_n(b.r.begin(), count, a.r.begin());
+        std::copy_n(b.s.begin(), count, a.s.begin());
+        return;
+    }
+    for (std::size_t j = 0; j < count; ++j) {
+        a.t[j] = glm::mix(a.t[j], b.t[j], w);
+        a.r[j] = nlerpShortest(a.r[j], b.r[j], w);
+        a.s[j] = glm::mix(a.s[j], b.s[j], w);
+    }
+}
+
+void blendPosesMasked(Pose& a, const Pose& b, float w, std::span<const float> mask)
+{
+    if (mask.empty()) {
+        blendPoses(a, b, w);
+        return;
+    }
+    if (w <= 0.0f)
+        return;
+    const std::size_t count = std::min({a.t.size(), b.t.size(), mask.size()});
+    for (std::size_t j = 0; j < count; ++j) {
+        const float wj = w * mask[j];
+        if (wj <= 0.0f)
+            continue;
+        a.t[j] = glm::mix(a.t[j], b.t[j], wj);
+        a.r[j] = nlerpShortest(a.r[j], b.r[j], wj);
+        a.s[j] = glm::mix(a.s[j], b.s[j], wj);
+    }
+}
+
+void addPose(Pose& base, const Pose& pose, const Pose& reference, float w, std::span<const float> mask)
+{
+    if (w <= 0.0f)
+        return;
+    const std::size_t count = std::min({base.t.size(), pose.t.size(), reference.t.size()});
+    const glm::quat identity = glm::identity<glm::quat>();
+    for (std::size_t j = 0; j < count; ++j) {
+        const float wj = mask.empty() ? w : (j < mask.size() ? w * mask[j] : 0.0f);
+        if (wj <= 0.0f)
+            continue;
+        const glm::quat delta = glm::inverse(reference.r[j]) * pose.r[j];
+        base.r[j] = glm::normalize(base.r[j] * nlerpShortest(identity, delta, wj));
+        base.t[j] += (pose.t[j] - reference.t[j]) * wj;
+        const glm::vec3 ratio(reference.s[j].x != 0.0f ? pose.s[j].x / reference.s[j].x : 1.0f,
+                              reference.s[j].y != 0.0f ? pose.s[j].y / reference.s[j].y : 1.0f,
+                              reference.s[j].z != 0.0f ? pose.s[j].z / reference.s[j].z : 1.0f);
+        base.s[j] *= glm::mix(glm::vec3(1.0f), ratio, wj);
+    }
+}
+
 void localToModel(const SkeletonData& skeleton, const Pose& pose, std::span<Affine> model)
 {
     const std::size_t count = std::min(skeleton.jointCount(), model.size());

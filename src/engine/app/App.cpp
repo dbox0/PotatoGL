@@ -1,15 +1,21 @@
 #include "App.h"
 
 #include "engine/anim/AnimationSystem.h"
+#include "engine/core/EngineTime.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
+#include "engine/core/Paths.h"
+#include "engine/physics/Physics.h"
 #include "engine/scene/ComponentReflection.h"
+#include "engine/scene/Prefab.h"
+#include "engine/scene/SceneSerializer.h"
 #include "engine/ui/UiComponents.h"
 #include "engine/ui/UiLayout.h"
 #include "engine/ui/UiReflection.h"
 
 #include <glad/gl.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <utility>
@@ -29,6 +35,7 @@ App::~App()
     if (m_game && m_renderer)
         m_game->shutdown(gameContext());
     m_game.reset();
+    m_scripts.reset();
     if (m_overlay)
         m_overlay->shutdown();  // GL objects must die before the context
     m_assets.releaseTextures();
@@ -41,8 +48,9 @@ App::~App()
     SDL_Quit();
 }
 
-bool App::init(const char* title, int width, int height)
+bool App::init(const ProjectConfig& project)
 {
+    setProjectDir(project.projectDir);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "Failed to init SDL: %s\n", SDL_GetError());
         return false;
@@ -58,7 +66,7 @@ bool App::init(const char* title, int width, int height)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #endif
 
-    m_window = SDL_CreateWindow(title, width, height,
+    m_window = SDL_CreateWindow(project.name.c_str(), project.width, project.height,
                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!m_window) {
         std::fprintf(stderr, "Failed to create window: %s\n", SDL_GetError());
@@ -106,13 +114,68 @@ bool App::init(const char* title, int width, int height)
     if (m_overlay)
         m_controller.setLookButtons(SDL_BUTTON_RMASK);  // left click belongs to picking and gizmos
     m_scene.registry().ctx().emplace<Input>();
+    m_scene.registry().ctx().emplace<PhysicsWorld>();
     m_uiBars.attach(m_scene, m_scene.registry().ctx().emplace<EventBus>());
     registerSceneComponents(m_components);
     registerUiComponents(m_components);
     if (m_game && !m_game->init(gameContext()))
         return false;
+    m_scripts = std::make_unique<ScriptRunner>(m_scene, m_components);
+    m_scripts->registerAll();
+    loadStartupScene(project.startupScene);
+
+    m_camera.getTransform().setPos({0.0f, 12.0f, 22.0f});
+    m_camera.getTransform().lookAt({0.0f, 0.0f, 0.0f});
     m_controller.syncFrom(m_camera);
     return true;
+}
+
+void App::loadStartupScene(const std::string& scene)
+{
+    if (scene.empty())
+        return;
+    const std::string path = resourcePath(scene);
+    std::string error;
+    if (!loadSceneFile(m_scene, m_components, path, &error)) {
+        std::printf("No scene loaded (%s), building the default one\n", error.c_str());
+        if (m_game)
+            m_game->buildDefaultScene(gameContext());
+        m_scene.setPath(path);
+    }
+    refreshPrefabInstances(m_scene, m_components);
+}
+
+// Fixed steps run at Time::fixedDeltaTime() (60 Hz by default) regardless of frame rate.
+// dt is Time::deltaTime(), already clamped, so a long stall can't trigger a burst of steps.
+void App::updateGameplay(float dt)
+{
+    const GameContext context = gameContext();
+    m_scripts->update(dt);
+    if (m_game)
+        m_game->update(context, dt);
+
+    const float step = potato::Time::fixedDeltaTime();
+    m_fixedAccumulator = std::min(m_fixedAccumulator + dt, potato::Time::maximumDeltaTime());
+    while (m_fixedAccumulator >= step) {
+        engineTime::FixedStepScope fixedStep;
+        if (m_game)
+            m_game->fixedUpdate(context, step);
+        m_scripts->fixedUpdate(step);
+        m_scene.updateWorldTransforms();
+        PhysicsWorld& physics = m_scene.registry().ctx().get<PhysicsWorld>();
+        physics.step(m_scene, step);
+        m_scripts->triggers(physics.triggerEvents());
+        m_scripts->collisions(physics.collisionEvents());
+        m_scene.destroyDead();
+        m_fixedAccumulator -= step;
+    }
+}
+
+void App::lateUpdateGameplay(float dt)
+{
+    m_scripts->lateUpdate(dt);
+    if (m_game)
+        m_game->lateUpdate(gameContext(), dt);
 }
 
 Scene& App::activeScene()
@@ -193,7 +256,9 @@ void App::syncRenderInstances(Scene& scene)
 }
 
 // Edit mode only animates with Preview on; entering Play starts every Animator over.
-// An overlay's scene is only evaluated: it sets its Animators' times itself.
+// An overlay's scene (the Animation Viewer's) always previews: Animators it sets times on
+// itself are marked driven, so only the ones playing a controller advance.
+// In Play mode the game camera culls and picks the level of detail.
 void App::updateAnimators(Scene& scene, float dt)
 {
     if (m_playMode != PlayMode::Edit && m_lastPlayMode == PlayMode::Edit)
@@ -205,9 +270,17 @@ void App::updateAnimators(Scene& scene, float dt)
     else if (m_playMode == PlayMode::Paused)
         tick = AnimationTick::Hold;
     if (&scene != &m_scene)
-        tick = AnimationTick::Hold;
+        tick = AnimationTick::Preview;
+    std::optional<AnimationView> view;
+    if (tick == AnimationTick::Play) {
+        glm::vec2 size;
+        const float aspect = gameViewSize(size) ? size.x / size.y
+                                                : static_cast<float>(m_fbWidth) / static_cast<float>(m_fbHeight);
+        if (const std::optional<ViewMatrices> camera = scene.gameCameraView(aspect))
+            view = AnimationView{camera->viewProj(), camera->proj[1][1]};
+    }
     GpuScope scope(m_renderer->profiler(), "Animation");
-    updateAnimation(scene, m_assets, *m_renderer, dt, tick);
+    updateAnimation(scene, m_assets, *m_renderer, dt, tick, view ? &*view : nullptr);
 }
 
 // Sprites and their sizes and borders, which follow hot reloads of the image and its .meta
@@ -344,6 +417,14 @@ void App::run()
             if (m_overlay->quitRequested())
                 m_running = false;
         }
+        if (m_playMode != PlayMode::Edit && m_timePlayMode == PlayMode::Edit) {
+            engineTime::resetForPlay();
+            m_scene.registry().ctx().get<PhysicsWorld>().reset();
+        }
+        m_timePlayMode = m_playMode;
+        engineTime::beginFrame(dt, m_playMode == PlayMode::Play);
+        // Gameplay and its animation follow Time (scaled, clamped); the editor uses real time
+        const float gameDt = m_playMode == PlayMode::Edit ? dt : potato::Time::deltaTime();
 
         // With the editor, WASD only flies while looking (Unity style); otherwise W/E/R pick gizmos
         m_controller.setKeyboardEnabled(!m_overlay || m_controller.isLooking());
@@ -363,15 +444,26 @@ void App::run()
             uiLayoutSystem(m_scene, size);
             uiInputSystem(m_scene, input, dt);
         }
-        if (m_game && m_playMode == PlayMode::Play)
-            m_game->update(gameContext(), dt);
+        // Like Unity: Update, then animation, then LateUpdate, which sees this frame's poses
+        if (m_playMode == PlayMode::Play)
+            updateGameplay(gameDt);
+        Scene& scene = activeScene();
+        updateAnimators(scene, gameDt);
+        if (m_playMode == PlayMode::Play)
+            lateUpdateGameplay(gameDt);
         m_scene.registry().ctx().get<EventBus>().flush();
         if (m_playMode != PlayMode::Paused)
             m_uiBars.update(m_scene, dt, m_playMode == PlayMode::Play);
 
-        Scene& scene = activeScene();
-        updateAnimators(scene, dt);
         scene.updateWorldTransforms();
+        // Colliders follow the scene between steps, so queries and the debug view see them.
+        // Rendering then shows interpolated Rigidbodies (WorldTransform only).
+        if (PhysicsWorld* physics = scene.registry().ctx().find<PhysicsWorld>()) {
+            const bool simulating = m_playMode == PlayMode::Play;
+            physics->syncFrame(scene, simulating);
+            if (simulating)
+                physics->interpolate(scene, m_fixedAccumulator / potato::Time::fixedDeltaTime());
+        }
         resolveUiImages(m_scene);
         {
             GpuScope scope(profiler, "Sync instances");

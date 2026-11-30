@@ -86,6 +86,15 @@ void registerSceneComponents(ComponentRegistry& components)
 
     components.add<Animator>("Animator")
         .property(
+            "controller", "Controller", FieldType::String,
+            [](const void* c) -> FieldValue { return static_cast<const Animator*>(c)->controller; },
+            [](void* c, const FieldValue& v) {
+                auto* animator = static_cast<Animator*>(c);
+                animator->controller = std::get<std::string>(v);
+                animator->resolved = false;
+            })
+        .asset(AssetKind::AnimGraph)
+        .property(
             "clip", "Clip", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const Animator*>(c)->clip; },
             [](void* c, const FieldValue& v) {
@@ -96,7 +105,11 @@ void registerSceneComponents(ComponentRegistry& components)
         .asset(AssetKind::Animation)
         .field<&Animator::speed>("speed", 0.01f)
         .field<&Animator::loop>("loop")
-        .field<&Animator::playOnStart>("playOnStart");
+        .field<&Animator::playOnStart>("playOnStart")
+        .field<&Animator::rootMotion>("rootMotion")
+        .options({"Off", "Apply", "Manual"})
+        .field<&Animator::culling>("culling")
+        .options({"Always Animate", "Cull Update"});
 
     components.add<BoneSocket>("BoneSocket")
         .property(
@@ -133,6 +146,38 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&CameraComponent::farPlane>("farPlane", "Far", 1.0f)
         .field<&CameraComponent::orthographic>("orthographic")
         .field<&CameraComponent::orthoHeight>("orthoHeight", 0.1f);
+    components.add<BoxCollider>("BoxCollider")
+        .field<&BoxCollider::center>("center", 0.01f)
+        .field<&BoxCollider::size>("size", 0.01f)
+        .field<&BoxCollider::isTrigger>("isTrigger");
+    components.add<SphereCollider>("SphereCollider")
+        .field<&SphereCollider::center>("center", 0.01f)
+        .field<&SphereCollider::radius>("radius", 0.01f)
+        .field<&SphereCollider::isTrigger>("isTrigger");
+    components.add<CapsuleCollider>("CapsuleCollider")
+        .field<&CapsuleCollider::center>("center", 0.01f)
+        .field<&CapsuleCollider::radius>("radius", 0.01f)
+        .field<&CapsuleCollider::height>("height", 0.01f)
+        .field<&CapsuleCollider::isTrigger>("isTrigger");
+    components.add<Layer>("Layer").field<&Layer::index>("index", 0.1f);
+    components.add<Rigidbody>("Rigidbody")
+        .field<&Rigidbody::mass>("mass", 0.01f)
+        .field<&Rigidbody::linearDamping>("linearDamping", 0.01f)
+        .field<&Rigidbody::angularDamping>("angularDamping", 0.01f)
+        .field<&Rigidbody::useGravity>("useGravity")
+        .field<&Rigidbody::isKinematic>("isKinematic")
+        .field<&Rigidbody::interpolate>("interpolate")
+        .field<&Rigidbody::collisionDetection>("collisionDetection")
+        .options({"Discrete", "Continuous"})
+        .field<&Rigidbody::freezePositionX>("freezePositionX")
+        .field<&Rigidbody::freezePositionY>("freezePositionY")
+        .field<&Rigidbody::freezePositionZ>("freezePositionZ")
+        .field<&Rigidbody::freezeRotationX>("freezeRotationX")
+        .field<&Rigidbody::freezeRotationY>("freezeRotationY")
+        .field<&Rigidbody::freezeRotationZ>("freezeRotationZ");
+    components.add<PhysicsMaterial>("PhysicsMaterial")
+        .field<&PhysicsMaterial::friction>("friction", 0.01f)
+        .field<&PhysicsMaterial::bounciness>("bounciness", 0.01f);
 
     components.add<DirectionalLight>("DirectionalLight")
         .field<&DirectionalLight::color>("color", 0.01f).color()

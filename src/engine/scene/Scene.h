@@ -52,6 +52,8 @@ public:
 
     // A plain registry().destroy() moves the children up to the top level instead
     void destroyRecursive(entt::entity e);
+    // Destroys everything tagged Dead; the engine calls it at the end of each fixed step
+    void destroyDead();
     // Destroys every game object and drops deferred work; the root stays
     void clear();
 

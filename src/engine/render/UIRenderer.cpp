@@ -18,7 +18,7 @@
 std::unique_ptr<UIRenderer> UIRenderer::create()
 {
     std::unique_ptr<UIRenderer> ui(new UIRenderer());
-    if (!ui->m_shader.load(resourcePath("shaders/ui.vert"), resourcePath("shaders/ui.frag")))
+    if (!ui->m_shader.load(enginePath("shaders/ui.vert"), enginePath("shaders/ui.frag")))
         return nullptr;
     ui->m_targetSizeLocation = ui->m_shader.uniformLocation("uTargetSize");
 

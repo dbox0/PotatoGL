@@ -91,6 +91,103 @@ std::optional<fs::path> createMaterial(const fs::path& dir, std::string* error)
     return path;
 }
 
+std::string scriptNameProblem(const std::string& name)
+{
+    static const char* const Keywords[] = {
+        "alignas", "alignof", "and", "asm", "auto", "bool", "break", "case", "catch", "char", "class", "concept",
+        "const", "consteval", "constexpr", "constinit", "continue", "decltype", "default", "delete", "do",
+        "double", "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto", "if",
+        "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "nullptr", "operator", "or",
+        "private", "protected", "public", "register", "requires", "return", "short", "signed", "sizeof",
+        "static", "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "typeid",
+        "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while", "xor",
+        // Names the script header already brings in
+        "Time", "Math", "GameObject", "ScriptContext", "ComponentInfo", "Input", "Scene"};
+    if (name.empty())
+        return "Enter a name";
+    const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+    if (!letter(name.front()))
+        return "Must start with a letter or _";
+    for (const char c : name) {
+        if (!letter(c) && !(c >= '0' && c <= '9'))
+            return "Only letters, digits and _ (it's a C++ type name)";
+    }
+    for (const char* keyword : Keywords) {
+        if (name == keyword)
+            return "'" + name + "' is reserved";
+    }
+    return {};
+}
+
+std::optional<fs::path> createScript(const fs::path& dir, const std::string& name, std::string* error)
+{
+    if (const std::string problem = scriptNameProblem(name); !problem.empty()) {
+        if (error)
+            *error = problem;
+        return std::nullopt;
+    }
+    const fs::path header = dir / (name + ".h");
+    const fs::path source = dir / (name + ".cpp");
+    std::error_code ec;
+    if (fs::exists(header, ec) || fs::exists(source, ec)) {
+        if (error)
+            *error = name + ".h or " + name + ".cpp already exists here";
+        return std::nullopt;
+    }
+
+    const auto fill = [&](std::string text) {
+        for (std::size_t at; (at = text.find("$NAME")) != std::string::npos;)
+            text.replace(at, 5, name);
+        return text;
+    };
+    const std::string headerText = fill(R"(#pragma once
+
+#include <Potato/Script.h>
+
+// Add it to an object from the Inspector: Add Script > $NAME
+struct $NAME
+{
+    // Listed in fields() in $NAME.cpp: shown in the Inspector and saved with the scene
+    float speed = 1.0f;
+
+    void onStart(ScriptContext& ctx);
+    void onUpdate(ScriptContext& ctx);
+
+    static void fields(ComponentInfo& info);
+};
+)");
+    const std::string sourceText = fill(R"(#include "$NAME.h"
+
+REGISTER_SCRIPT($NAME);
+
+void $NAME::fields(ComponentInfo& info)
+{
+    info.field<&$NAME::speed>("speed");
+}
+
+// Once, before the first onUpdate
+void $NAME::onStart(ScriptContext& ctx)
+{
+    // Look up other components: if (MeshRenderer* mesh = ctx.getComponent<MeshRenderer>()) { ... }
+    // Or other objects: GameObject player = ctx.find("Player");
+}
+
+// Every frame while playing
+void $NAME::onUpdate(ScriptContext& ctx)
+{
+    // Time::deltaTime() is the seconds since the last frame, e.g.
+    // ctx.transform().translate(Math::Vec3(0.0f, 0.0f, -speed) * Time::deltaTime());
+}
+)");
+    if (!writeText(header, headerText, error))
+        return std::nullopt;
+    if (!writeText(source, sourceText, error)) {
+        fs::remove(header, ec);
+        return std::nullopt;
+    }
+    return source;
+}
+
 bool writeText(const fs::path& path, const std::string& text, std::string* error)
 {
     std::error_code ec;
@@ -265,7 +362,7 @@ int rewriteReferences(const std::string& fromRef, const std::string& toRef)
             continue;
         const AssetKind kind = assetKindOf(it->path().generic_string());
         if (kind != AssetKind::Scene && kind != AssetKind::Prefab && kind != AssetKind::Material &&
-            kind != AssetKind::Animation && kind != AssetKind::Pose)
+            kind != AssetKind::Animation && kind != AssetKind::Pose && kind != AssetKind::AnimGraph)
             continue;
         std::optional<std::string> text = readText(it->path());
         if (!text)

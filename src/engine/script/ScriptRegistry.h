@@ -26,8 +26,8 @@ struct ScriptRegistrar
     }
 };
 
-// Put in the script's .cpp (which must also include ScriptRunner.h). The game library is
-// an OBJECT library, so the linker can't drop the registrar like it would in a static lib.
+// Put in the script's .cpp (which must also include <Potato/Script.h>). Game code is
+// an OBJECT library (potato_add_game), so the linker can't drop the registrar like it would in a static lib.
 #define REGISTER_SCRIPT(Type)                                                             \
     static const ScriptRegistrar s_scriptRegistrar_##Type{#Type, [](ScriptRunner& runner) { \
         runner.add<Type>(#Type);                                                          \

@@ -1,17 +1,19 @@
 cmake_minimum_required(VERSION 3.24)
-project(renderer LANGUAGES C CXX)
+project(Potato LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
 include(FetchContent)
 
-option(BUILD_EDITOR "Build the ImGui editor overlay" ON)
+option(POTATO_BUILD_EDITOR "Build the ImGui editor; games open it on their project" ON)
+option(POTATO_BUILD_SAMPLES "Build the sample games in samples/" ${PROJECT_IS_TOP_LEVEL})
+option(POTATO_BUILD_TESTS "Build the headless tests in tests/ (run with ctest)" OFF)
 
 # SDL3 and glm use an installed package if found, otherwise they are downloaded.
 # A downloaded SDL3 is built static so no DLL has to sit next to the executable.
@@ -61,13 +63,50 @@ FetchContent_Declare(EnTT
 FetchContent_Declare(json
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 
-FetchContent_MakeAvailable(SDL3 glm cgltf ufbx stb EnTT json)
+# Jolt Physics. Its CMakeLists lives in Build/. Only the library: no samples, tests or viewer.
+# The debug renderer (JPH_DEBUG_RENDERER) is compiled in with the editor, which draws it in
+# the Scene view, and left out of player-only builds. Floating point stays strict: Jolt
+# breaks under -ffast-math.
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "")
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "")
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "")
+set(TARGET_SAMPLES OFF CACHE BOOL "")
+set(TARGET_VIEWER OFF CACHE BOOL "")
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "")
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "")
+set(DOUBLE_PRECISION OFF CACHE BOOL "")
+set(CPP_RTTI_ENABLED ON CACHE BOOL "")
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "")
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "")
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "")
+# Jolt gates its debug renderer on its own config names (Debug, Release), which miss
+# RelWithDebInfo; the "distribution" switch turns it on for every config instead.
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DISTRIBUTION ${POTATO_BUILD_EDITOR} CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "")
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "")
+set(ENABLE_INSTALL OFF CACHE BOOL "")
+# No GPU compute backends: they pull in Vulkan / DirectX / Metal
+set(JPH_USE_VK OFF CACHE BOOL "")
+set(JPH_USE_DX12 OFF CACHE BOOL "")
+set(JPH_USE_MTL OFF CACHE BOOL "")
+set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "")
+# The default x86 instruction sets (AVX2, FMA, F16C, LZCNT, BMI) are all on Haswell, the
+# minimum target; they're compiled into the engine too, since Jolt exports them.
+FetchContent_Declare(JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG v5.7.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR Build)
+
+FetchContent_MakeAvailable(SDL3 glm cgltf ufbx stb EnTT json JoltPhysics)
 
 # LTO for optimized builds, so script hooks inline into the runner's loops across files.
 # Set after the dependencies so only targets defined below get it.
 include(CheckIPOSupported)
-check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR LANGUAGES C CXX)
-if(IPO_SUPPORTED)
+check_ipo_supported(RESULT POTATO_IPO_SUPPORTED OUTPUT IPO_ERROR LANGUAGES C CXX)
+set(POTATO_IPO_SUPPORTED ${POTATO_IPO_SUPPORTED} CACHE INTERNAL "")
+if(POTATO_IPO_SUPPORTED)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
 endif()
@@ -88,21 +127,39 @@ target_include_directories(stb_image SYSTEM PUBLIC ${stb_SOURCE_DIR})
 
 
 set(WARNING_FLAGS "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/W4;/permissive-,-Wall;-Wextra;-Wpedantic>")
+set(POTATO_WARNING_FLAGS "${WARNING_FLAGS}" CACHE INTERNAL "")
+set(POTATO_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "")
 
 # Public SDK headers for user scripts: #include <Potato/Math.h>
 add_library(PotatoMath INTERFACE
         src/potato/Potato/Math.h
         src/potato/Potato/Math/Interpolation.h
+        src/potato/Potato/Math/Trig.h
         src/potato/Potato/Math/Types.h)
 add_library(Potato::Math ALIAS PotatoMath)
 target_include_directories(PotatoMath INTERFACE src/potato)
 target_link_libraries(PotatoMath INTERFACE glm::glm)
 target_compile_features(PotatoMath INTERFACE cxx_std_20)
 
+# Public SDK headers for user scripts: #include <Potato/Core.h> (Time, ...)
+add_library(PotatoCore INTERFACE
+        src/potato/Potato/Core.h
+        src/potato/Potato/Core/Time.h)
+add_library(Potato::Core ALIAS PotatoCore)
+target_include_directories(PotatoCore INTERFACE src/potato)
+target_compile_features(PotatoCore INTERFACE cxx_std_20)
+
 # Everything except the editor; must never link imgui
-add_library(engine STATIC
+add_library(PotatoEngine STATIC
+        src/potato/Potato/Game.h
+        src/potato/Potato/Potato.h
+        src/potato/Potato/Script.h
         src/engine/anim/AnimAsset.cpp
         src/engine/anim/AnimAsset.h
+        src/engine/anim/AnimGraph.cpp
+        src/engine/anim/AnimGraph.h
+        src/engine/anim/AnimGraphPlayer.cpp
+        src/engine/anim/AnimGraphPlayer.h
         src/engine/anim/AnimationSystem.cpp
         src/engine/anim/AnimationSystem.h
         src/engine/anim/Clip.h
@@ -118,6 +175,7 @@ add_library(engine STATIC
         src/engine/app/Game.h
         src/engine/app/Overlay.h
         src/engine/app/PlayMode.h
+        src/engine/app/ProjectConfig.h
         src/engine/assets/AssetCache.cpp
         src/engine/assets/AssetCache.h
         src/engine/assets/AssetTypes.cpp
@@ -137,12 +195,16 @@ add_library(engine STATIC
         src/engine/assets/SpriteMeta.cpp
         src/engine/assets/SpriteMeta.h
         src/engine/core/InplaceFunction.h
+        src/engine/core/EngineTime.h
         src/engine/core/EventBus.h
         src/engine/core/Input.h
         src/engine/core/LogCapture.cpp
         src/engine/core/LogCapture.h
         src/engine/core/Paths.cpp
         src/engine/core/Paths.h
+        src/engine/physics/Physics.cpp
+        src/engine/physics/Physics.h
+        src/engine/physics/PhysicsWorld.cpp
         src/engine/reflect/ComponentRegistry.h
         src/engine/gfx/DrawCommand.h
         src/engine/gfx/DrawData.h
@@ -189,6 +251,7 @@ add_library(engine STATIC
         src/engine/scene/SceneSerializer.h
         src/engine/scene/Transform.cpp
         src/engine/scene/Transform.h
+        src/engine/script/GameObject.h
         src/engine/script/ScriptContext.h
         src/engine/script/ScriptRegistry.h
         src/engine/script/ScriptRunner.cpp
@@ -207,14 +270,19 @@ add_library(engine STATIC
         src/engine/ui/UiSystems.h
         src/engine/ui/UiText.cpp
         src/engine/ui/UiText.h)
-target_include_directories(engine PUBLIC src)
-target_link_libraries(engine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
-# Debug and editor builds read the source tree, so shader edits hot reload and the editor's
-# Project view edits the real assets, not the copy next to the executable
-target_compile_definitions(engine PRIVATE "$<$<OR:$<CONFIG:Debug>,$<BOOL:${BUILD_EDITOR}>>:DEV_RESOURCE_DIR=\"${CMAKE_SOURCE_DIR}/\">")
-target_compile_options(engine PRIVATE ${WARNING_FLAGS})
+add_library(Potato::Engine ALIAS PotatoEngine)
+target_include_directories(PotatoEngine PUBLIC src src/potato)
+target_link_libraries(PotatoEngine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json Jolt)
+# Jolt's headers as system headers, so the engine's warning flags skip them. Its compile
+# definitions and instruction-set flags still come through the Jolt target.
+target_include_directories(PotatoEngine SYSTEM PRIVATE ${joltphysics_SOURCE_DIR})
+target_compile_features(PotatoEngine PUBLIC cxx_std_20)
+# Debug and editor builds read the engine's shaders and built-in assets from the source tree,
+# so shader edits hot reload. Games do the same for their project (potato_add_game).
+target_compile_definitions(PotatoEngine PRIVATE "$<$<OR:$<CONFIG:Debug>,$<BOOL:${POTATO_BUILD_EDITOR}>>:POTATO_ENGINE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\">")
+target_compile_options(PotatoEngine PRIVATE ${WARNING_FLAGS})
 
-if(BUILD_EDITOR)
+if(POTATO_BUILD_EDITOR)
     FetchContent_MakeAvailable(imgui imguizmo)
     add_library(imgui STATIC
             ${imgui_SOURCE_DIR}/imgui.cpp
@@ -228,7 +296,9 @@ if(BUILD_EDITOR)
     target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imguizmo_SOURCE_DIR}/src)
     target_link_libraries(imgui PUBLIC SDL3::SDL3)
 
-    add_library(editor STATIC
+    add_library(PotatoEditor STATIC
+            src/editor/AnimatorPanel.cpp
+            src/editor/AnimatorPanel.h
             src/editor/AnimationViewer.cpp
             src/editor/AnimationViewer.h
             src/editor/AssetOps.cpp
@@ -248,6 +318,8 @@ if(BUILD_EDITOR)
             src/editor/Editor.h
             src/editor/InspectorPanel.cpp
             src/editor/InspectorPanel.h
+            src/editor/PostProcessPanel.cpp
+            src/editor/PostProcessPanel.h
             src/editor/ProfilerPanel.cpp
             src/editor/ProfilerPanel.h
             src/editor/ProjectPanel.cpp
@@ -267,34 +339,21 @@ if(BUILD_EDITOR)
             src/editor/ThumbnailCache.h
             src/editor/ViewportPanel.cpp
             src/editor/ViewportPanel.h)
-    target_link_libraries(editor PUBLIC engine PRIVATE imgui nlohmann_json::nlohmann_json)
-    target_compile_options(editor PRIVATE ${WARNING_FLAGS})
+    add_library(Potato::Editor ALIAS PotatoEditor)
+    target_link_libraries(PotatoEditor PUBLIC PotatoEngine PRIVATE imgui nlohmann_json::nlohmann_json)
+    target_compile_options(PotatoEditor PRIVATE ${WARNING_FLAGS})
 endif()
 
-# Gameplay; links engine, never imgui. OBJECT so REGISTER_SCRIPT registrars aren't
-# dropped by the linker; new files are picked up on the next build.
-file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS src/game/*.cpp src/game/*.h)
-add_library(game OBJECT ${GAME_SOURCES})
-target_link_libraries(game PUBLIC engine)
-target_compile_options(game PRIVATE ${WARNING_FLAGS})
+include(cmake/PotatoGame.cmake)
 
-add_executable(${PROJECT_NAME} src/main.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE engine game)
-if(BUILD_EDITOR)
-    target_link_libraries(${PROJECT_NAME} PRIVATE editor)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_EDITOR)
+if(POTATO_BUILD_SAMPLES)
+    add_subdirectory(samples/Sandbox)
 endif()
-target_compile_options(${PROJECT_NAME} PRIVATE ${WARNING_FLAGS})
 
-# shaders/ and assets/ are copied next to the executable on every build and loaded
-# from there, except in Debug and editor builds, which read the source tree (DEV_RESOURCE_DIR above)
-if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
-    set(COPY_DIR_CMD copy_directory_if_different)
-else()
-    set(COPY_DIR_CMD copy_directory)
+if(POTATO_BUILD_TESTS)
+    enable_testing()
+    add_executable(PhysicsTests tests/PhysicsTests.cpp)
+    target_link_libraries(PhysicsTests PRIVATE PotatoEngine)
+    target_compile_options(PhysicsTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME PhysicsTests COMMAND PhysicsTests)
 endif()
-add_custom_target(copy_resources ALL
-        COMMAND ${CMAKE_COMMAND} -E ${COPY_DIR_CMD} ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
-        COMMAND ${CMAKE_COMMAND} -E ${COPY_DIR_CMD} ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:${PROJECT_NAME}>/assets
-        COMMENT "Copying shaders and assets")
-add_dependencies(${PROJECT_NAME} copy_resources)

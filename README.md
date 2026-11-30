@@ -10,6 +10,12 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
 - glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image
 - Gameplay as C++ systems, plus Unity-style scripts stored as components
   (see [docs/Scripting.md](docs/Scripting.md))
+- Physics on [Jolt](https://github.com/jrouwe/JoltPhysics): box, sphere and capsule
+  colliders, Rigidbodies (dynamic, kinematic), raycasts, overlap queries, trigger and
+  collision hooks, and a physics debug view in the editor (see [docs/Physics.md](docs/Physics.md))
+- Skeletal animation: GPU skinning, Unity-style Animator Controllers (state machines,
+  blend trees, layers with masks, clip events, root motion, IK goals), with an Animator
+  window and an Animation Viewer / Poser (see [docs/Animation.md](docs/Animation.md))
 - Optional Dear ImGui docking editor: Scene and Game views, Play/Pause, hierarchy,
   inspector, debug stats
 - JSON scene files written through the component reflection; Play/Stop restores the scene
@@ -22,7 +28,7 @@ Needs CMake 3.24+ and a C++20 compiler.
 ```sh
 cmake -S . -B build
 cmake --build build
-./build/renderer
+./build/samples/Sandbox/Sandbox
 ```
 
 With no `CMAKE_BUILD_TYPE` the build is `RelWithDebInfo`. Profile in it, not in Debug:
@@ -32,20 +38,59 @@ Debug runs unoptimized EnTT/glm and synchronous GL debug output. For a Debug bui
 ```sh
 cmake -S . -B build-debug -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-debug
-./build-debug/renderer
+./build-debug/samples/Sandbox/Sandbox
 ```
 
 SDL3 and glm are used from the system if installed, otherwise downloaded and built
-(SDL3 then links statically). cgltf, ufbx, stb, EnTT and Dear ImGui are always
-downloaded. glad is pre-generated in `src/third_party/glad`, so Python is not needed.
+(SDL3 then links statically). cgltf, ufbx, stb, EnTT, Jolt and Dear ImGui are always
+downloaded. Jolt is built for AVX2/FMA (Haswell and newer, the minimum target anyway).
+glad is pre-generated in `src/third_party/glad`, so Python is not needed.
 
 | CMake option | Default | Effect |
 | --- | --- | --- |
-| `BUILD_EDITOR` | `ON` | Builds the ImGui editor. `OFF` drops ImGui entirely (not even downloaded). |
+| `POTATO_BUILD_EDITOR` | `ON` | Games open the ImGui editor on their project. `OFF` builds players only and drops ImGui entirely (not even downloaded). |
+| `POTATO_BUILD_SAMPLES` | `ON` when top level | Builds `samples/Sandbox`. |
+| `POTATO_BUILD_TESTS` | `OFF` | Builds the headless tests in `tests/`; run them with `ctest`. |
 
-`shaders/` and `assets/` are copied next to the executable on every build and loaded
-relative to it. Debug builds read them from the source tree instead, so saving a shader
+The engine's `shaders/` and built-in `assets/` (fonts, UI prefabs) and the game's
+`assets/` are copied next to the executable on every build and loaded relative to it.
+Debug and editor builds read them from the source trees instead, so saving a shader
 hot reloads it. A shader that fails to compile keeps the previous program running.
+
+## Making a game
+
+The repository is the SDK; a game is its own CMake project with an `assets/` folder.
+`samples/Sandbox` is one, and builds standalone too (`cmake -S samples/Sandbox -B build`).
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(MyGame LANGUAGES C CXX)
+
+add_subdirectory(path/to/potato potato)  # or FetchContent
+potato_add_game(MyGame SOURCES src/main.cpp)
+```
+
+```cpp
+// src/main.cpp
+#include <Potato/Game.h>
+
+int main(int, char**)
+{
+    potato::ProjectConfig project;
+    project.name = "My Game";
+    project.startupScene = "assets/Scenes/Main.scene";
+    return potato::run(project);  // or potato::run(project, std::make_unique<MyGame>())
+}
+```
+
+`potato_add_game` also compiles every `.cpp` under the project's `assets/`, so scripts
+made in the editor need nothing else. A `potato::Game` subclass is only for components and
+systems (see [docs/Scripting.md](docs/Scripting.md)); the engine runs the scripts, the
+fixed step and loads the startup scene either way. Gameplay code includes the public
+headers only: `<Potato/Script.h>` for scripts, `<Potato/Game.h>` for the game module and
+systems, `<Potato/Potato.h>` for everything.
+
+A file the project has under `assets/` wins over the engine's built-in of the same name.
 
 ## Controls
 
@@ -85,8 +130,8 @@ Editor (panels dock anywhere; the layout is saved to `imgui.ini`):
 
 ## Scenes
 
-Gameplay loads `assets/scenes/Main.scene` at startup; if it doesn't exist yet it builds
-the default duck scene in code, and Ctrl+S saves it there. Scene files are JSON:
+The engine loads `ProjectConfig::startupScene` (`assets/Scenes/Main.scene`) at startup; if it
+doesn't exist yet it calls `Game::buildDefaultScene` (the Sandbox builds a duck scene), and Ctrl+S saves it there. Scene files are JSON:
 
 ```json
 {
@@ -116,30 +161,32 @@ once.
 
 ## Layout
 
-The source tree matches the three CMake libraries one to one.
-
 ```
+cmake/
+  PotatoGame.cmake  potato_add_game()
 src/
-  main.cpp       wires App + Gameplay (+ Editor when BUILD_EDITOR)
-  engine/        lib "engine" - never links ImGui
+  potato/Potato/ public headers games include: Script.h, Game.h, Core.h, Math.h
+  launcher/      potato::run(), compiled into each game (+ Editor with POTATO_BUILD_EDITOR)
+  engine/        lib Potato::Engine - never links ImGui
     app/         App (window, loop), CameraController, Game and Overlay interfaces
     assets/      file loaders producing ModelData / ImageData, no GL
-    core/        Paths: resourcePath()
+    core/        Paths: resourcePath() (project, then built-ins), enginePath()
     gfx/         thin GL wrappers: buffers, texture array, shaders, render targets
     reflect/     ComponentRegistry: runtime component/field descriptions for tools
     render/      Renderer: owns GPU buffers, uploads models, draws the scene
     scene/       Scene (registry + hierarchy), Transform, Camera, engine components
     script/      ScriptContext, ScriptRunner
-  editor/        lib "editor" - the only code that touches ImGui; optional
-  game/          lib "game" - gameplay components, systems and scripts
-    scripts/     script types and their registration
+  editor/        lib Potato::Editor - the only code that touches ImGui; optional
   third_party/   glad, single-header library implementation files
 shaders/         GLSL 430
-assets/          models and textures
+assets/          engine built-ins: fonts, UI prefabs
+samples/Sandbox/ example game
+  src/           gameplay components, systems, scripts, main()
+  assets/        its scenes, models and textures
 ```
 
-Dependencies only point one way: `game` and `editor` depend on `engine`, never the
-reverse, and `game` never sees ImGui. App talks to gameplay through the `Game`
+Dependencies only point one way: games and the editor depend on the engine, never the
+reverse, and game code never sees ImGui. App talks to gameplay through the `Game`
 interface and to the editor through the `Overlay` interface, so either can be swapped
 out or left away (e.g. a shipping build without the editor).
 
@@ -173,8 +220,8 @@ and referenced by `ModelId` from `MeshRenderer`.
 
 ## Gameplay
 
-Content and systems live in `src/game`. `Gameplay::init` builds the scene,
-`Gameplay::fixedUpdate` runs systems in a fixed order. Prefer a component + system for
+The Sandbox's components and systems live in `samples/Sandbox/src`. `Gameplay::init`
+registers its components, `Gameplay::fixedUpdate` runs systems in a fixed order. Prefer a component + system for
 behaviour shared by many entities and a script for one-off logic; both are covered in
 [docs/Scripting.md](docs/Scripting.md).
 

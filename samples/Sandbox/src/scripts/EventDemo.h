@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game/Events.h"
+#include "Events.h"
 
 #include <glm/glm.hpp>
 

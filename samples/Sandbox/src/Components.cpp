@@ -1,6 +1,6 @@
 #include "Components.h"
 
-#include "engine/reflect/ComponentRegistry.h"
+#include <Potato/Game.h>
 
 void registerGameComponents(ComponentRegistry& components)
 {

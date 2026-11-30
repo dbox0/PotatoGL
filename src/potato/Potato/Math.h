@@ -1,4 +1,5 @@
 #pragma once
 
 #include "Potato/Math/Interpolation.h"
+#include "Potato/Math/Trig.h"
 #include "Potato/Math/Types.h"

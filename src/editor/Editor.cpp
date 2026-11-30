@@ -3,6 +3,7 @@
 #include "editor/AssetOps.h"
 
 #include "engine/anim/AnimAsset.h"
+#include "engine/anim/AnimGraph.h"
 #include "engine/app/CameraController.h"
 #include "engine/assets/AssetCache.h"
 #include "engine/core/EventBus.h"
@@ -191,7 +192,9 @@ void Editor::update(const OverlayContext& context)
 
     m_debugPanel.draw(context);
     m_profilerPanel.draw(context.renderer.profiler());
+    m_postProcessPanel.draw(context.renderer);
     m_hierarchyPanel.draw(context.scene, context.components, m_history, m_selection, m_actions);
+    m_projectPanel.setComponents(&context.components);
     m_projectPanel.draw(m_thumbnails);
     const ImGuiWindow* projectWindow = ImGui::FindWindowByName(ProjectPanel::WindowName);
     m_consolePanel.draw(projectWindow ? projectWindow->DockId : 0);
@@ -209,6 +212,7 @@ void Editor::update(const OverlayContext& context)
                     : context.scene.gameCamera() == entt::null ? "No camera in the scene"
                                                                : nullptr);
     m_canvasPanel.draw(context, m_history, m_selection);
+    drawAnimator(context, false);
     m_dialogs.draw();
 
     if (m_sceneView.takeSaveRequest())
@@ -446,8 +450,11 @@ void Editor::drawMenuBar(const OverlayContext& context)
     if (ImGui::BeginMenu("Window")) {
         ImGui::MenuItem("Profiler", nullptr, &m_profilerPanel.open());
         ImGui::MenuItem("Console", nullptr, &m_consolePanel.open());
+        ImGui::MenuItem(PostProcessPanel::WindowName, nullptr, &m_postProcessPanel.open());
         if (ImGui::MenuItem("Canvas", nullptr, m_canvasPanel.open()))
             m_canvasPanel.focus();
+        if (ImGui::MenuItem("Animator", nullptr, m_animator.visible()))
+            m_animator.focus();
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Layout"))
             m_resetLayout = true;
@@ -883,6 +890,17 @@ void Editor::handleProjectEvents(const OverlayContext& context)
         m_actions.instantiate(*events.instantiate);
     if (events.openAnimationViewer)
         openAnimationViewer(context, *events.openAnimationViewer, {}, {});
+    if (events.openAnimator)
+        openAnimator(context, *events.openAnimator);
+    if (events.createAnimator) {
+        std::string error;
+        if (const auto ref = AnimatorPanel::createAsset(assetops::toRef(*events.createAnimator), {}, &error)) {
+            m_projectPanel.refresh();
+            m_projectPanel.beginRename(*ref);
+        } else {
+            setStatus("Can't create an Animator Controller: " + error);
+        }
+    }
     if (events.createScene)
         createSceneAsset(context, *events.createScene);
     if (events.createPrefab)
@@ -904,6 +922,8 @@ void Editor::handleInspectorRequests(const OverlayContext& context)
         m_actions.instantiate(requests.instantiate);
     if (requests.editCanvas)
         m_canvasPanel.focus();
+    if (!requests.openAnimator.empty())
+        openAnimator(context, requests.openAnimator);
     if (requests.openAnimationViewer)
         openAnimationViewer(context, requests.openAnimationViewer->model, requests.openAnimationViewer->material,
                             requests.openAnimationViewer->clip);
@@ -938,14 +958,92 @@ void Editor::openAnimationViewer(const OverlayContext& context, const std::strin
         setStatus("Can't open the Animation Viewer: " + error);
 }
 
+void Editor::openAnimator(const OverlayContext& context, const std::string& ref)
+{
+    std::string error;
+    if (!m_animator.open(context.assets, ref, &error))
+        setStatus("Can't open " + assetops::displayPath(ref) + ": " + error);
+}
+
+// The Animator window, live on the selected object (or the first one playing the open
+// controller), or in the viewer on its actor. It docks with the Project view, or with the
+// viewer's Timeline, the first time it shows.
+void Editor::drawAnimator(const OverlayContext& context, bool inViewer)
+{
+    Animator* live = nullptr;
+    std::string liveName;
+    Scene* scene = &context.scene;
+    if (inViewer) {
+        live = m_viewer.actorAnimator();
+        liveName = "Animation Viewer";
+        scene = m_viewer.scene();
+    } else if (!m_animator.ref().empty()) {
+        entt::registry& registry = context.scene.registry();
+        auto plays = [&](entt::entity e) {
+            const Animator* a = registry.valid(e) ? registry.try_get<Animator>(e) : nullptr;
+            return a && a->controller == m_animator.ref();
+        };
+        entt::entity target = plays(m_selection.active()) ? m_selection.active() : entt::null;
+        if (target == entt::null) {
+            for (const entt::entity e : registry.view<Animator>()) {
+                if (plays(e)) {
+                    target = e;
+                    break;
+                }
+            }
+        }
+        if (target != entt::null) {
+            live = &registry.get<Animator>(target);
+            const Name* name = registry.try_get<Name>(target);
+            liveName = name ? name->value : std::string("object");
+        }
+    }
+    if (m_animator.visible()) {
+        const ImGuiWindow* dockWith = ImGui::FindWindowByName(inViewer ? "Timeline" : ProjectPanel::WindowName);
+        if (dockWith && dockWith->DockId)
+            ImGui::SetNextWindowDockID(dockWith->DockId, ImGuiCond_FirstUseEver);
+    }
+    m_animator.draw(inViewer ? "AnimatorViewer" : "AnimatorScene", context.assets, context.components,
+                    scene ? *scene : context.scene, live, liveName);
+
+    AnimatorPanel::Requests requests = m_animator.takeRequests();
+    for (std::string& error : requests.errors)
+        setStatus(std::move(error));
+    if (!requests.ping.empty() && !inViewer)
+        m_projectPanel.ping(requests.ping);
+    if (requests.openClip) {
+        if (inViewer)
+            m_viewer.openAsset(context.assets, requests.openClip->second);
+        else
+            openAnimationViewer(context, requests.openClip->first, {}, requests.openClip->second);
+    }
+    if (requests.previewInViewer) {
+        const std::string ref = *requests.previewInViewer;
+        const auto text = assetops::readText(assetops::fromRef(ref));
+        const std::optional<AnimGraph> graph = text ? loadAnimGraphText(*text) : std::nullopt;
+        if (!graph || graph->model.empty()) {
+            setStatus("Set the controller's Model to preview it");
+        } else {
+            if (!m_viewer.isOpen() || m_viewer.model() != graph->model)
+                openAnimationViewer(context, graph->model, {}, {});
+            if (m_viewer.isOpen())
+                m_viewer.previewController(ref);
+        }
+    }
+}
+
 // The viewer's frame: menu bar, its own dock space and panels; the scene's panels wait
 void Editor::updateViewer(const OverlayContext& context)
 {
     updateTitle(context);
     drawMenuBar(context);
     m_profilerPanel.draw(context.renderer.profiler());
+    m_postProcessPanel.draw(context.renderer);
     m_consolePanel.draw(0);
+    m_viewer.setShortcutsBlocked(m_animator.focused());
     m_viewer.draw(context);
+    if (m_viewer.isOpen())
+        drawAnimator(context, true);
     m_dialogs.draw();
     if (m_viewer.takeAssetsChanged())
         m_projectPanel.refresh();
@@ -1004,6 +1102,7 @@ void Editor::onAssetMoved(const OverlayContext& context, const std::string& from
 
     rebaseReferences(context.scene, context.components, from, to);
     const int files = assetops::rewriteReferences(from, to);
+    m_animator.onAssetMoved(from, to);
 
     std::string scenePath = context.scene.path();
     rebaseFilePath(scenePath, from, to);
@@ -1019,6 +1118,9 @@ void Editor::onAssetMoved(const OverlayContext& context, const std::string& from
 void Editor::onAssetDeleted(const OverlayContext& context, const std::string& ref)
 {
     m_thumbnails.invalidate(ref);
+    m_animator.onAssetDeleted(ref);
+    if (assetKindOf(ref) == AssetKind::AnimGraph)
+        context.assets.setAnimGraph(ref, nullptr);
     auto deleted = [&](const std::string& path) {
         return !path.empty() && assetops::isInsideRoot(path) && pathIsUnder(assetops::toRef(path), ref);
     };

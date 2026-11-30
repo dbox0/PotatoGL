@@ -5,6 +5,7 @@
 #include "editor/ThumbnailCache.h"
 
 #include "engine/assets/AssetCache.h"
+#include "engine/reflect/ComponentRegistry.h"
 
 #include <SDL3/SDL_misc.h>
 #include <imgui.h>
@@ -63,6 +64,7 @@ static ImU32 kindColor(AssetKind kind)
     case AssetKind::Shader:   return IM_COL32(220, 120, 90, 255);
     case AssetKind::Animation: return IM_COL32(230, 150, 60, 255);
     case AssetKind::Pose:     return IM_COL32(220, 190, 90, 255);
+    case AssetKind::AnimGraph: return IM_COL32(240, 120, 70, 255);
     case AssetKind::Font:     return IM_COL32(200, 200, 210, 255);
     default:                  return IM_COL32(130, 130, 135, 255);
     }
@@ -77,6 +79,7 @@ static std::string kindTag(AssetKind kind, const fs::path& file)
     case AssetKind::Font:     return "FONT";
     case AssetKind::Script:   return "C++";
     case AssetKind::Shader:   return "GLSL";
+    case AssetKind::AnimGraph: return "ANIM FSM";
     default: {
         std::string ext = file.extension().string();
         if (!ext.empty())
@@ -349,6 +352,64 @@ void ProjectPanel::createMaterial()
     }
 }
 
+void ProjectPanel::createScript()
+{
+    std::snprintf(m_scriptName, sizeof(m_scriptName), "NewScript");
+    m_scriptFiles = assetops::findAssets(AssetKind::Script);
+    m_openScriptPopup = true;
+}
+
+void ProjectPanel::drawScriptPopup()
+{
+    if (!ImGui::BeginPopupModal("New Script", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextDisabled("Creates %s/<Name>.h and .cpp", assetops::displayPath(assetops::toRef(m_current)).c_str());
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(260.0f);
+    const bool enter = ImGui::InputText("Name", m_scriptName, sizeof(m_scriptName),
+                                        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+
+    const std::string name = m_scriptName;
+    std::string problem = assetops::scriptNameProblem(name);
+    // Two types with one name won't link; a header with one name won't include right
+    if (problem.empty() && m_components) {
+        for (const auto& info : m_components->all()) {
+            if (info->id == name)
+                problem = "There's already a component or script called " + name;
+        }
+    }
+    if (problem.empty()) {
+        for (const std::string& ref : m_scriptFiles) {
+            if (fs::path(ref).stem().string() == name)
+                problem = "There's already a script file called " + name + " (" + assetops::displayPath(ref) + ")";
+        }
+    }
+    if (!problem.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", problem.c_str());
+    else
+        ImGui::TextDisabled("It shows up under Add Script after the next build");
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!problem.empty());
+    if (ImGui::Button("Create", ImVec2(100.0f, 0.0f)) || (enter && problem.empty())) {
+        std::string error;
+        if (const auto source = assetops::createScript(m_current, name, &error)) {
+            m_rescan = true;
+            select(assetops::toRef(*source));
+            std::printf("Created script %s. Rebuild the project to use it.\n", name.c_str());
+        } else {
+            fail("Can't create script: " + error);
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 const ProjectPanel::Item* ProjectPanel::findItem(const std::string& ref) const
 {
     for (const Item& item : m_items) {
@@ -374,6 +435,9 @@ void ProjectPanel::activate(const Item& item)
     case AssetKind::Animation:
     case AssetKind::Pose:
         m_events.openAnimationViewer = item.ref;
+        break;
+    case AssetKind::AnimGraph:
+        m_events.openAnimator = item.ref;
         break;
     case AssetKind::Material:
         break;  // the inspector shows it
@@ -428,6 +492,11 @@ void ProjectPanel::draw(ThumbnailCache& thumbnails)
         m_openDeletePopup = false;
     }
     drawDeletePopup();
+    if (m_openScriptPopup) {
+        ImGui::OpenPopup("New Script");
+        m_openScriptPopup = false;
+    }
+    drawScriptPopup();
     ImGui::End();
 }
 
@@ -538,6 +607,10 @@ void ProjectPanel::drawCreateMenu()
             createScene();
         if (ImGui::MenuItem("Material"))
             createMaterial();
+        if (ImGui::MenuItem("Script"))
+            createScript();
+        if (ImGui::MenuItem("Animator Controller"))
+            createAnimator();
         ImGui::EndMenu();
     }
 }
@@ -681,6 +754,10 @@ void ProjectPanel::drawItemMenu(const Item& item)
     case AssetKind::Pose:
         if (ImGui::MenuItem("Open in Animation Viewer"))
             m_events.openAnimationViewer = item.ref;
+        break;
+    case AssetKind::AnimGraph:
+        if (ImGui::MenuItem("Open in Animator"))
+            m_events.openAnimator = item.ref;
         break;
     default:
         if (ImGui::MenuItem("Open"))

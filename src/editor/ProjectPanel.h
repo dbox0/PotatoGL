@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+class ComponentRegistry;
 class ThumbnailCache;
 
 // Unity-style Project window over the assets folder, which it never leaves: folder tree on
@@ -28,6 +29,8 @@ public:
         std::optional<std::string> openPrefab;   // ref
         std::optional<std::string> instantiate;  // ref of a model or prefab
         std::optional<std::string> openAnimationViewer;  // a model (the editor checks it's skinned), .anim or .pose
+        std::optional<std::string> openAnimator;         // an .animgraph
+        std::optional<std::filesystem::path> createAnimator;  // in this folder
         std::vector<std::pair<std::string, std::string>> moved;  // refs: from, to
         std::vector<std::string> deleted;        // refs
         std::optional<std::filesystem::path> createScene;  // in this folder
@@ -67,6 +70,10 @@ private:
     bool m_renameFocus = false;
     std::string m_pendingDelete;  // ref waiting for confirmation
     bool m_openDeletePopup = false;
+    bool m_openScriptPopup = false;
+    char m_scriptName[128] = {};
+    std::vector<std::string> m_scriptFiles;  // refs, found when the popup opens
+    const ComponentRegistry* m_components = nullptr;  // for names new scripts can't take
 
     Events m_events;
 
@@ -80,6 +87,7 @@ private:
     void drawItemMenu(const Item& item);
     void drawCreateMenu();
     void drawDeletePopup();
+    void drawScriptPopup();
     void handleShortcuts();
     void acceptDrops(const path& folder);
     void activate(const Item& item);
@@ -110,6 +118,11 @@ public:
     void createFolder();
     void createMaterial();
     void createScene() { m_events.createScene = m_current; }
+    // An Animator Controller (.animgraph), then renamed in place
+    void createAnimator() { m_events.createAnimator = m_current; }
+    // Asks for a name, then writes Name.h and Name.cpp; they compile into the game on the next build
+    void createScript();
+    void setComponents(const ComponentRegistry* components) { m_components = components; }
     void showInFileManager(const std::filesystem::path& file) const;
 
     static constexpr const char* WindowName = "Project";

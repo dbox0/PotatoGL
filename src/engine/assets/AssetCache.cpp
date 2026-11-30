@@ -7,12 +7,15 @@
 #include "engine/ui/Font.h"
 
 #include "engine/anim/AnimAsset.h"
+#include "engine/anim/AnimGraph.h"
+#include "engine/anim/AnimGraphPlayer.h"
 #include "engine/assets/AssetTypes.h"
 
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -131,7 +134,81 @@ void AssetCache::setClip(const std::string& path, std::shared_ptr<const ClipData
         m_animFiles[path] = std::move(clip);
     else
         m_animFiles.erase(path);
+    animChanged();
+}
+
+void AssetCache::animChanged()
+{
     ++m_clipVersion;
+    m_compiled.clear();
+    m_bindings.clear();
+}
+
+std::shared_ptr<const ClipBinding> AssetCache::clipBinding(const std::shared_ptr<const ClipData>& clip,
+                                                           const std::shared_ptr<const SkeletonData>& skeleton)
+{
+    if (!clip || !skeleton)
+        return nullptr;
+    const auto key = std::make_pair(static_cast<const void*>(clip.get()), static_cast<const void*>(skeleton.get()));
+    if (const auto it = m_bindings.find(key); it != m_bindings.end())
+        return it->second;
+    // Holds the clip and skeleton, so neither address is reused while the entry exists
+    struct Held : ClipBinding
+    {
+        std::shared_ptr<const ClipData> clip;
+        std::shared_ptr<const SkeletonData> skeleton;
+    };
+    auto held = std::make_shared<Held>();
+    static_cast<ClipBinding&>(*held) = makeClipBinding(*clip, *skeleton);
+    held->clip = clip;
+    held->skeleton = skeleton;
+    std::shared_ptr<const ClipBinding> binding = std::move(held);
+    m_bindings.emplace(key, binding);
+    return binding;
+}
+
+std::shared_ptr<const AnimGraph> AssetCache::animGraph(const std::string& path)
+{
+    if (const auto it = m_graphs.find(path); it != m_graphs.end())
+        return it->second;
+    std::shared_ptr<const AnimGraph> loaded;
+    std::ifstream file(resourcePath(path), std::ios::binary);
+    std::stringstream text;
+    text << file.rdbuf();
+    std::string error;
+    std::optional<AnimGraph> graph = file ? loadAnimGraphText(text.str(), &error) : std::nullopt;
+    if (graph)
+        loaded = std::make_shared<const AnimGraph>(std::move(*graph));
+    else
+        std::fprintf(stderr, "Failed to load animator controller '%s': %s\n", path.c_str(),
+                     error.empty() ? "can't read it" : error.c_str());
+    m_graphs.emplace(path, loaded);
+    return loaded;
+}
+
+std::shared_ptr<const CompiledAnimGraph> AssetCache::compiledAnimGraph(const std::string& path,
+                                                                       const std::shared_ptr<const SkeletonData>& skeleton)
+{
+    std::shared_ptr<const AnimGraph> graph = animGraph(path);
+    if (!graph || !skeleton)
+        return nullptr;
+    const auto key = std::make_pair(static_cast<const void*>(graph.get()), static_cast<const void*>(skeleton.get()));
+    if (const auto it = m_compiled.find(key); it != m_compiled.end())
+        return it->second;
+    std::shared_ptr<const CompiledAnimGraph> compiled = compileAnimGraph(
+        graph, skeleton, [this](const std::string& ref) { return clip(ref); },
+        [this, &skeleton](const std::shared_ptr<const ClipData>& c) { return clipBinding(c, skeleton); });
+    m_compiled.emplace(key, compiled);
+    return compiled;
+}
+
+void AssetCache::setAnimGraph(const std::string& path, std::shared_ptr<const AnimGraph> graph)
+{
+    if (graph)
+        m_graphs[path] = std::move(graph);
+    else
+        m_graphs.erase(path);
+    animChanged();
 }
 
 std::vector<std::string> AssetCache::clipRefs(const std::string& modelPath)
@@ -334,11 +411,23 @@ void AssetCache::rename(const std::string& from, const std::string& to)
     renameKeys(m_models, from, to);
     renameKeys(m_animations, from, to);
     renameKeys(m_animFiles, from, to);
-    ++m_clipVersion;
+    // Graphs name their clips: reloaded from their files, whose references the editor rewrites
+    m_graphs.clear();
+    animChanged();
     renameKeys(m_textures, from, to);
     renameKeys(m_materials, from, to);
     for (auto& [path, entry] : m_materials) {
         if (pathIsUnder(entry.asset.baseMap, from))
             entry.asset.baseMap = rebasePath(entry.asset.baseMap, from, to);
     }
+}
+
+bool AssetCache::modelBounds(ModelId model, glm::vec3& min, glm::vec3& max) const
+{
+    if (!m_renderer || model == InvalidModel)
+        return false;
+    const Renderer::Bounds bounds = m_renderer->modelBounds(model);
+    min = bounds.min;
+    max = bounds.max;
+    return glm::any(glm::greaterThan(max, min));
 }

@@ -8,7 +8,7 @@ registry's context, next to `Input`.
 
 | | Typed | Named |
 | --- | --- | --- |
-| Written as | A plain struct in `src/game` | `NamedEvent` with a string name |
+| Written as | A plain struct in the game's sources | `NamedEvent` with a string name |
 | Matched by | C++ type | Hash of the name |
 | Carries | Any fields | `sender`, `value`, `max` |
 | Use for | Gameplay code talking to gameplay code | Data UI components pick up by name |

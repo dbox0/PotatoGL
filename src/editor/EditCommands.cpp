@@ -122,8 +122,9 @@ private:
     }
 
 public:
-    ComponentPresenceCommand(Scene& scene, entt::entity e, const ComponentInfo& info, bool addOnRedo)
-        : m_entity(scene.uuidOf(e)), m_component(info.id), m_addOnRedo(addOnRedo),
+    ComponentPresenceCommand(Scene& scene, entt::entity e, const ComponentInfo& info, bool addOnRedo,
+                             std::string data = "{}")
+        : m_entity(scene.uuidOf(e)), m_component(info.id), m_data(std::move(data)), m_addOnRedo(addOnRedo),
           m_label((addOnRedo ? "Add " : "Remove ") + info.name)
     {
     }
@@ -315,9 +316,10 @@ std::unique_ptr<EditCommand> transformCommand(EditContext& context, entt::entity
     return componentEditCommand(context, e, *info, &before, &after, "Transform " + entityName(context.scene, e));
 }
 
-std::unique_ptr<EditCommand> addComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info)
+std::unique_ptr<EditCommand> addComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info,
+                                                 std::string data)
 {
-    return std::make_unique<ComponentPresenceCommand>(scene, e, info, true);
+    return std::make_unique<ComponentPresenceCommand>(scene, e, info, true, std::move(data));
 }
 
 std::unique_ptr<EditCommand> removeComponentCommand(Scene& scene, entt::entity e, const ComponentInfo& info)

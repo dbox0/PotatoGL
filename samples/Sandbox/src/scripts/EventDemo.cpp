@@ -1,7 +1,6 @@
 #include "EventDemo.h"
 
-#include "engine/script/ScriptRegistry.h"
-#include "engine/script/ScriptRunner.h"
+#include <Potato/Script.h>
 
 #include <cstdio>
 

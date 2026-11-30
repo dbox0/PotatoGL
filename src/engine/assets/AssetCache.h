@@ -5,15 +5,20 @@
 #include "engine/render/Renderer.h"
 
 #include <chrono>
+#include <functional>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Loads each asset path once and hands out its renderer handle. Failures are cached too,
 // so a bad path costs one attempt, not one per frame. Paths are resource-relative.
 class Font;
+struct AnimGraph;
+struct ClipBinding;
+struct CompiledAnimGraph;
 
 class AssetCache
 {
@@ -51,6 +56,20 @@ private:
     std::unordered_map<std::string, Animation> m_animations;  // by model path; skinned models only
     std::unordered_map<std::string, std::shared_ptr<const ClipData>> m_animFiles;  // .anim; nullptr = failed
     std::uint64_t m_clipVersion = 1;
+    std::unordered_map<std::string, std::shared_ptr<const AnimGraph>> m_graphs;  // .animgraph; nullptr = failed
+    // Per (graph, skeleton) and (clip, skeleton). The keys' objects are held by the values,
+    // so their addresses can't be reused while an entry lives; cleared whenever clips or
+    // graphs change.
+    struct PairHash
+    {
+        std::size_t operator()(const std::pair<const void*, const void*>& p) const
+        {
+            return std::hash<const void*>()(p.first) * 31u ^ std::hash<const void*>()(p.second);
+        }
+    };
+    std::unordered_map<std::pair<const void*, const void*>, std::shared_ptr<const CompiledAnimGraph>, PairHash> m_compiled;
+    std::unordered_map<std::pair<const void*, const void*>, std::shared_ptr<const ClipBinding>, PairHash> m_bindings;
+    void animChanged();
     std::unordered_map<std::string, GLuint> m_textures;
     std::unordered_map<std::string, MaterialEntry> m_materials;
     std::unordered_map<std::string, Texture2D> m_textures2D;
@@ -67,6 +86,8 @@ public:
 
     // path is relative to the resource dir, or "builtin:<name>" (Primitives.h); InvalidModel if it can't be loaded
     ModelId model(const std::string& path);
+    // A loaded model's bounds in its own space; false if it isn't loaded or is empty
+    bool modelBounds(ModelId model, glm::vec3& min, glm::vec3& max) const;
     // A skinned model's skeleton, loading the model first; nullptr if it has none
     std::shared_ptr<const SkeletonData> skeleton(const std::string& modelPath);
     // "model#clip" for a clip embedded in a model, or an .anim file's baked clip; nullptr if
@@ -74,8 +95,21 @@ public:
     std::shared_ptr<const ClipData> clip(const std::string& ref);
     // An .anim was written (or deleted: nullptr), so the next clip() returns this
     void setClip(const std::string& path, std::shared_ptr<const ClipData> clip);
-    // Changes whenever setClip() or a rename changes what clip() returns; Animators re-resolve then
+    // Changes whenever setClip(), setAnimGraph() or a rename changes what clip() or animGraph()
+    // return; Animators re-resolve then
+    std::uint64_t animVersion() const { return m_clipVersion; }
     std::uint64_t clipVersion() const { return m_clipVersion; }
+    // The clip's tracks bound to the skeleton, shared by everything playing it
+    std::shared_ptr<const ClipBinding> clipBinding(const std::shared_ptr<const ClipData>& clip,
+                                                   const std::shared_ptr<const SkeletonData>& skeleton);
+    // An .animgraph; nullptr if it can't be loaded
+    std::shared_ptr<const AnimGraph> animGraph(const std::string& path);
+    // The graph compiled for one skeleton, shared by every Animator using both; nullptr if
+    // the graph can't be loaded
+    std::shared_ptr<const CompiledAnimGraph> compiledAnimGraph(const std::string& path,
+                                                               const std::shared_ptr<const SkeletonData>& skeleton);
+    // An .animgraph was edited (or deleted: nullptr), so the next animGraph() returns this
+    void setAnimGraph(const std::string& path, std::shared_ptr<const AnimGraph> graph);
     // References to every clip embedded in the model
     std::vector<std::string> clipRefs(const std::string& modelPath);
 

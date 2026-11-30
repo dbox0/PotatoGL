@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/anim/AnimGraphPlayer.h"
 #include "engine/anim/Clip.h"
 #include "engine/anim/Pose.h"
 #include "engine/anim/Skeleton.h"
@@ -9,10 +10,12 @@
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -129,25 +132,101 @@ struct SkinnedMeshRenderer
     bool posed = false;              // jointModel isn't the bind pose
 };
 
-// Plays a clip on the SkinnedMeshRenderer of its own entity
+enum class RootMotion : std::uint8_t
+{
+    Off,     // the clip's root translation stays in the pose
+    Apply,   // taken out of the pose (horizontally) and moves the Transform, in Play mode
+    Manual,  // taken out of the pose; Animator::deltaPosition says how far, the script moves
+};
+
+enum class AnimatorCulling : std::uint8_t
+{
+    AlwaysAnimate,
+    CullUpdate,  // out of the game camera's view: state machines run, no pose is evaluated
+};
+
+// Two-bone IK goals applied after the pose, on humanoid rigs (detectHumanoid)
+enum class IkGoal : std::uint8_t
+{
+    LeftFoot,
+    RightFoot,
+    LeftHand,
+    RightHand,
+};
+inline constexpr std::size_t IkGoalCount = 4;
+
+struct IkTarget
+{
+    glm::vec3 position{0.0f};  // world space
+    float weight = 0.0f;       // 0: off
+    glm::vec3 hint{0.0f};      // world space, where the knee / elbow points
+    float hintWeight = 0.0f;   // 0: bends the way the pose already does
+};
+
+// Animates the SkinnedMeshRenderer of its own entity: an Animator Controller (.animgraph)
+// state machine when controller is set, else a single clip. Scripts drive controllers
+// through parameters, like Unity:
+//   Animator& anim = ctx.get<Animator>();
+//   anim.setFloat("Speed", speed);
+//   anim.setTrigger("Jump");
+//   if (anim.isInState("Attack")) ...
+// Names are hashed per call (a few ns); parameters a script sets before the controller is
+// loaded are kept until it is.
 struct Animator
 {
-    std::string clip;  // "assets/Fox.glb#Run"
+    std::string controller;  // "assets/Characters/Robot.animgraph"
+    std::string clip;        // "assets/Fox.glb#Run"; without a controller
     float speed = 1.0f;
     bool loop = true;
     bool playOnStart = true;
+    RootMotion rootMotion = RootMotion::Off;
+    AnimatorCulling culling = AnimatorCulling::CullUpdate;
 
+    // --- Controller parameters and states ---
+    void setFloat(std::string_view name, float value);
+    void setInt(std::string_view name, int value);
+    void setBool(std::string_view name, bool value);
+    void setTrigger(std::string_view name);
+    void resetTrigger(std::string_view name);
+    float getFloat(std::string_view name) const;
+    int getInt(std::string_view name) const;
+    bool getBool(std::string_view name) const;
+    // Jumps to the state at once / blends to it over duration seconds
+    void play(std::string_view state, int layer = 0, float normalizedTime = 0.0f);
+    void crossFade(std::string_view state, float duration, int layer = 0);
+    bool isInState(std::string_view state, int layer = 0) const;
+    bool isInTransition(int layer = 0) const;
+    // Of the current state (the one being entered during a transition); 1 per pass of its motion
+    float normalizedTime(int layer = 0) const;
+    // "" before the controller is loaded
+    std::string_view currentState(int layer = 0) const;
+    void setLayerWeight(int layer, float weight);
+    float layerWeight(int layer) const;
+    int layerCount() const;
+    void setIkGoal(IkGoal goal, const glm::vec3& worldPosition, float weight);
+    void setIkHint(IkGoal goal, const glm::vec3& worldPosition, float weight);
+
+    // Root motion of the last update, in the parent's space of the Transform (RootMotion::Manual)
+    glm::vec3 deltaPosition{0.0f};
+    std::array<IkTarget, IkGoalCount> ik{};
+    bool visible = true;  // in the game camera's view at the last update
+
+    // --- Runtime, never saved ---
     bool playing = false;  // gameplay may start and stop it
-    float time = 0.0f;
+    float time = 0.0f;     // single clip, seconds
     bool started = false;  // playOnStart was applied
-    bool resolved = false; // clip looked up since it last changed
+    bool resolved = false; // clip / controller looked up since it last changed
     bool evaluated = false;
-    std::uint64_t clipVersion = 0;  // AssetCache::clipVersion() when the clip was resolved
+    bool driven = false;   // time is set from outside every frame (Animation Viewer): evaluated, never advanced
+    std::uint64_t clipVersion = 0;  // AssetCache::animVersion() when resolved
     std::shared_ptr<const ClipData> clipData;
-    // Local transforms put over the sampled pose (the Animation Viewer's Poser); never saved
+    std::shared_ptr<const ClipBinding> clipBinding;
+    int rootJoint = -1;  // of the single clip's root motion
+    AnimGraphInstance graph;
+    float lodTime = 0.0f;  // time saved up while a far Animator skips updates
+    // Local transforms put over the sampled pose (the Animation Viewer's Poser)
     std::vector<std::pair<int, JointTrs>> overrides;
     const SkeletonData* boundTo = nullptr;
-    std::vector<std::int16_t> binding;
     Pose pose;
 };
 
@@ -165,20 +244,85 @@ struct ScriptComponent
     std::string script;
 };
 
-struct Collider
+// Colliders are in the object's local space and scale with it (engine/physics/Physics.h).
+// Without a Rigidbody on the object or an ancestor they're static: solid for rigidbodies,
+// hit by queries, and they still move when their Transform does.
+struct BoxCollider
 {
-
+    glm::vec3 center = glm::vec3(0.0f);
+    glm::vec3 size = glm::vec3(1.0f);
+    bool isTrigger = false;
 };
 
-struct Rigidbody{};
+struct SphereCollider
+{
+    glm::vec3 center = glm::vec3(0.0f);
+    float radius = 0.5f;
+    bool isTrigger = false;
+};
+
+// Along local Y; height includes both caps
+struct CapsuleCollider
+{
+    glm::vec3 center = glm::vec3(0.0f);
+    float radius = 0.5f;
+    float height = 2.0f;
+    bool isTrigger = false;
+};
+
+enum class CollisionDetection : std::uint8_t
+{
+    Discrete,    // checked at each step's end position: fast, can tunnel through thin colliders
+    Continuous,  // swept between steps (Jolt LinearCast): for fast, small objects
+};
+
+// Simulated by Jolt. Its body is made of the solid colliders on this object and on its
+// descendants that have no Rigidbody of their own. Dynamic bodies write their pose back to
+// the Transform after each fixed step (in world space: a moving parent doesn't carry them);
+// kinematic ones follow the Transform and push dynamic ones out of the way.
+// Setting the Transform of a dynamic body teleports it and keeps its velocity.
+// Velocity, forces and impulses go through PhysicsWorld (ScriptContext::addForce, ...).
+struct Rigidbody
+{
+    float mass = 1.0f;               // kg
+    float linearDamping = 0.05f;     // per second, 0 = none
+    float angularDamping = 0.05f;
+    bool useGravity = true;
+    bool isKinematic = false;
+    bool interpolate = true;         // render between the last two steps (one step behind, smooth)
+    CollisionDetection collisionDetection = CollisionDetection::Discrete;
+    // World axes. Freezing all six makes it kinematic.
+    bool freezePositionX = false;
+    bool freezePositionY = false;
+    bool freezePositionZ = false;
+    bool freezeRotationX = false;
+    bool freezeRotationY = false;
+    bool freezeRotationZ = false;
+};
+
+// Surface of the body this object owns: its static colliders' body, or its Rigidbody's.
+// Without one: friction 0.6, bounciness 0. Two bodies touching use the geometric mean of
+// their frictions and the larger bounciness.
+struct PhysicsMaterial
+{
+    float friction = 0.6f;
+    float bounciness = 0.0f;  // restitution, 0-1
+};
+
 struct CharacterController{};
-struct AnimatorStateMachine{};
 
 struct AudioListener{};
 struct AudioSource{};
 
 struct Tag{};
-struct Layer{};
+
+// For layer masks in physics queries and PhysicsWorld::setLayerCollision; without one an
+// object is on layer 0. A Rigidbody's body collides with the layer of the Rigidbody's object.
+struct Layer
+{
+    int index = 0;  // 0-31
+};
+
 // Tags: empty types, EnTT stores no data for them
 struct Disabled {};  // skipped by gameplay systems and scripts
 struct Dead {};      // destroyed at the end of the gameplay step

@@ -59,3 +59,4 @@ Thumbs.db
 assets/*
 !assets/Fonts/
 !assets/UI/
+samples/*/assets/*
