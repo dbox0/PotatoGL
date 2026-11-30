@@ -316,6 +316,50 @@ void App::syncRenderLights(const Scene& scene)
     });
 }
 
+// The first enabled Skybox, or the defaults; after syncRenderLights (the sun lights the sky)
+void App::syncSkybox(const Scene& scene)
+{
+    auto skies = scene.registry().view<const Skybox>(entt::exclude<Disabled>);
+    const Skybox defaults;
+    const Skybox& sky = skies.begin() != skies.end() ? skies.get<const Skybox>(*skies.begin()) : defaults;
+
+    Renderer::Skybox out;
+    out.type = sky.type;
+    out.zenith = sky.zenithColor;
+    out.horizon = sky.horizonColor;
+    out.ground = sky.groundColor;
+    out.color = sky.color;
+    out.tint = sky.tint;
+    out.intensity = sky.intensity;
+    out.rotationDeg = sky.rotation;
+    out.sunSize = sky.sunSize;
+    out.time = static_cast<float>(potato::Time::realtimeSinceStartup());
+    const AssetCache::Environment* environment = nullptr;
+    if ((sky.type == Renderer::SkyType::Cubemap || sky.type == Renderer::SkyType::Custom) && !sky.texture.empty()) {
+        environment = &m_assets.environment(sky.texture);
+        out.cubemap = environment->cubemap;
+    }
+    if (sky.type == Renderer::SkyType::Custom && !sky.shader.empty())
+        out.shader = resourcePath(sky.shader);
+
+    glm::vec3 ambientSky = sky.ambientSky, ambientGround = sky.ambientGround;
+    if (sky.ambientFromSky) {
+        const glm::vec3 tint = sky.tint * sky.intensity;
+        if (sky.type == Renderer::SkyType::Cubemap && environment && environment->cubemap != 0) {
+            ambientSky = environment->skyAmbient * tint;
+            ambientGround = environment->groundAmbient * tint;
+        } else if (sky.type == Renderer::SkyType::Color) {
+            ambientSky = ambientGround = sky.color * sky.intensity;
+        } else {
+            // The procedural gradient's cosine-weighted average leans towards the zenith
+            ambientSky = glm::mix(sky.horizonColor, sky.zenithColor, 0.6f) * tint;
+            ambientGround = sky.groundColor * tint;
+        }
+    }
+    m_renderer->setAmbient(ambientSky * sky.ambientIntensity, ambientGround * sky.ambientIntensity);
+    m_renderer->setSkybox(std::move(out));
+}
+
 // Without a game camera the editor camera stands in
 void App::renderToWindow()
 {
@@ -469,6 +513,7 @@ void App::run()
             GpuScope scope(profiler, "Sync instances");
             syncRenderInstances(scene);
             syncRenderLights(scene);
+            syncSkybox(scene);
         }
         // Skinning runs once here, not per view
         m_renderer->beginFrame();

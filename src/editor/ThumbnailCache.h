@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class AssetCache;
 class Renderer;
@@ -44,6 +45,9 @@ private:
     std::unordered_map<std::string, Entry> m_entries;  // by ref
     std::deque<std::string> m_queue;
     RenderTarget m_target;
+    // Replaced thumbnails. This frame's ImGui draw data may still use them (the UI is built
+    // before process() runs), so they're deleted at the next process().
+    std::vector<GLuint> m_retired;
 
     void build(const std::string& ref, Entry& entry, Renderer& renderer, AssetCache& assets);
 

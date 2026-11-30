@@ -59,6 +59,7 @@ Renderer::Renderer(const Config& config)
     m_shadowMap.resize(m_shadowSettings.size);
 
     glEnable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 }
 
 std::unique_ptr<Renderer> Renderer::create()
@@ -80,7 +81,9 @@ std::unique_ptr<Renderer> Renderer::create(const Config& config)
         !renderer->m_skinShader.loadCompute(enginePath("shaders/skin.comp")) ||
         !renderer->m_cullShader.loadCompute(enginePath("shaders/cull.comp")) ||
         !renderer->m_spriteShader.load(enginePath("shaders/sprite.vert"), enginePath("shaders/sprite.frag")) ||
-        !renderer->m_spritePickShader.load(enginePath("shaders/sprite.vert"), enginePath("shaders/spritePick.frag")))
+        !renderer->m_spritePickShader.load(enginePath("shaders/sprite.vert"), enginePath("shaders/spritePick.frag")) ||
+        !renderer->m_skyProceduralShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/skybox/procedural.frag")) ||
+        !renderer->m_skyCubemapShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/skybox/cubemap.frag")))
         return nullptr;
     renderer->onShadersLoaded();
 
@@ -171,6 +174,15 @@ const std::string& Renderer::shaderError() const
         return m_depthShader.lastError();
     if (!m_cullShader.lastError().empty())
         return m_cullShader.lastError();
+    if (!m_skyProceduralShader.lastError().empty())
+        return m_skyProceduralShader.lastError();
+    if (!m_skyCubemapShader.lastError().empty())
+        return m_skyCubemapShader.lastError();
+    if (m_skybox.type == SkyType::Custom) {
+        if (const auto it = m_customSkyShaders.find(m_skybox.shader);
+            it != m_customSkyShaders.end() && !it->second->lastError().empty())
+            return it->second->lastError();
+    }
     return m_skinShader.lastError();
 }
 
@@ -627,6 +639,79 @@ void Renderer::drawSprites() const
     glBindVertexArray(0);
 }
 
+const Shader* Renderer::skyShader()
+{
+    switch (m_skybox.type) {
+    case SkyType::Color:
+        return nullptr;
+    case SkyType::Procedural:
+        break;
+    case SkyType::Cubemap:
+        if (m_skybox.cubemap != 0)
+            return &m_skyCubemapShader;
+        break;
+    case SkyType::Custom: {
+        if (m_skybox.shader.empty())
+            break;
+        auto [it, inserted] = m_customSkyShaders.try_emplace(m_skybox.shader);
+        if (inserted) {
+            it->second = std::make_unique<Shader>();
+            it->second->load(enginePath("shaders/skybox.vert"), m_skybox.shader);
+        }
+        if (it->second->valid())
+            return it->second.get();
+        break;
+    }
+    }
+    return &m_skyProceduralShader;
+}
+
+// Where the opaque scene left the far plane: depth-tested at 1 with GL_LEQUAL, writes no depth
+void Renderer::drawSky(const ViewMatrices& view)
+{
+    const Shader* shader = skyShader();
+    if (!shader)
+        return;
+
+    // NDC (x, y, 1) -> view ray: perspective rays fan out through the projection, orthographic
+    // ones are all the view direction. Off-centre projections shift them by p[2].
+    const glm::mat4& p = view.proj;
+    glm::mat3 viewRays(0.0f);
+    if (isOrthographic(p)) {
+        viewRays[2] = glm::vec3(0.0f, 0.0f, -1.0f);
+    } else {
+        viewRays[0] = glm::vec3(1.0f / p[0][0], 0.0f, 0.0f);
+        viewRays[1] = glm::vec3(0.0f, 1.0f / p[1][1], 0.0f);
+        viewRays[2] = glm::vec3(p[2][0] / p[0][0], p[2][1] / p[1][1], -1.0f);
+    }
+    const glm::mat3 rotation(glm::rotate(glm::mat4(1.0f), glm::radians(-m_skybox.rotationDeg), glm::vec3(0.0f, 1.0f, 0.0f)));
+    const glm::mat3 rayBasis = rotation * glm::mat3(glm::inverse(view.view)) * viewRays;
+    const glm::vec3 sunDirection = rotation * m_sunDirection;
+
+    shader->use();
+    glUniformMatrix3fv(shader->uniformLocation("uRayBasis"), 1, GL_FALSE, &rayBasis[0][0]);
+    glUniform3fv(shader->uniformLocation("uZenithColor"), 1, &m_skybox.zenith.x);
+    glUniform3fv(shader->uniformLocation("uHorizonColor"), 1, &m_skybox.horizon.x);
+    glUniform3fv(shader->uniformLocation("uGroundColor"), 1, &m_skybox.ground.x);
+    glUniform3fv(shader->uniformLocation("uSunDirection"), 1, &sunDirection.x);
+    glUniform3fv(shader->uniformLocation("uSunRadiance"), 1, &m_sunRadiance.x);
+    glUniform1f(shader->uniformLocation("uSunSize"), m_skybox.sunSize);
+    glUniform3fv(shader->uniformLocation("uTint"), 1, &m_skybox.tint.x);
+    glUniform1f(shader->uniformLocation("uIntensity"), m_skybox.intensity);
+    glUniform1f(shader->uniformLocation("uTime"), m_skybox.time);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, m_skybox.cubemap);
+
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glBindVertexArray(m_emptyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+}
+
 void Renderer::setLightingUniforms(const Shader& shader, const glm::mat4& viewProj, const glm::vec4& eye,
                                    const glm::vec4& viewDepth, int width, int height, bool shadows) const
 {
@@ -1028,7 +1113,8 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
 
     scene->bindHdr();
     glViewport(0, 0, width, height);
-    glClearColor(m_clearColor.r, m_clearColor.g, m_clearColor.b, 1.0f);
+    const glm::vec3 clear = m_skybox.type == SkyType::Color ? m_skybox.color * m_skybox.intensity : glm::vec3(0.0f);
+    glClearColor(clear.r, clear.g, clear.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     if (m_depthPrepass) {
@@ -1070,6 +1156,11 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         drawScene(false);
         glDepthFunc(GL_LESS);
         glDepthMask(GL_TRUE);
+    }
+
+    {
+        GpuScope scope(m_profiler, "Skybox");
+        drawSky(view);
     }
 
     orderTransparent(viewProj);
@@ -1161,7 +1252,8 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_previewSprites.clear();
     m_sprites.swap(m_previewSprites);
     const glm::vec3 sunDirection = m_sunDirection, sunRadiance = m_sunRadiance;
-    const glm::vec3 sky = m_skyColor, ground = m_groundColor, clear = m_clearColor;
+    const glm::vec3 sky = m_skyColor, ground = m_groundColor;
+    Skybox skybox = std::move(m_skybox);
     const PostProcessSettings post = m_post;
     const float renderScale = m_renderScale;
     const bool shadows = m_shadowSettings.enabled, prepass = m_depthPrepass;
@@ -1172,7 +1264,8 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_sunRadiance = glm::vec3(2.6f);
     m_skyColor = glm::vec3(0.40f, 0.42f, 0.48f);
     m_groundColor = glm::vec3(0.12f, 0.11f, 0.10f);
-    m_clearColor = glm::vec3(0.028f);
+    m_skybox = Skybox{};
+    m_skybox.color = glm::vec3(0.028f);
     m_post = PostProcessSettings{};
     m_renderScale = 1.0f;
     m_shadowSettings.enabled = false;
@@ -1209,7 +1302,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_sunRadiance = sunRadiance;
     m_skyColor = sky;
     m_groundColor = ground;
-    m_clearColor = clear;
+    m_skybox = std::move(skybox);
     m_post = post;
     m_renderScale = renderScale;
     m_shadowSettings.enabled = shadows;
@@ -1313,6 +1406,10 @@ void Renderer::reloadShaders()
     const bool depth = m_depthShader.reload();
     const bool cull = m_cullShader.reload();
     m_skinShader.reload();
+    m_skyProceduralShader.reload();
+    m_skyCubemapShader.reload();
+    for (auto& [path, shader] : m_customSkyShaders)
+        shader->reload();
     if (mesh || pick || mask || dilate || outline || tonemap || depth || cull)
         onShadersLoaded();
 }
@@ -1337,6 +1434,11 @@ void Renderer::pollShaderChanges()
     const bool sprite = m_spriteShader.reloadIfChanged() | m_spritePickShader.reloadIfChanged();
     if (sprite)
         std::printf("Sprite shaders reloaded\n");
+    bool sky = m_skyProceduralShader.reloadIfChanged() | m_skyCubemapShader.reloadIfChanged();
+    for (auto& [path, shader] : m_customSkyShaders)
+        sky = shader->reloadIfChanged() || sky;
+    if (sky)
+        std::printf("Skybox shaders reloaded\n");
     if (skin) {
         for (Skin& s : m_skins)
             s.dirty = s.model != InvalidModel;

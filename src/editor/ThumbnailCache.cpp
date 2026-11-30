@@ -21,6 +21,9 @@ void ThumbnailCache::release()
     }
     m_entries.clear();
     m_queue.clear();
+    if (!m_retired.empty())
+        glDeleteTextures(static_cast<GLsizei>(m_retired.size()), m_retired.data());
+    m_retired.clear();
     m_target.release();
 }
 
@@ -141,13 +144,17 @@ void ThumbnailCache::build(const std::string& ref, Entry& entry, Renderer& rende
     }
 
     if (entry.image.texture)
-        glDeleteTextures(1, &entry.image.texture);
+        m_retired.push_back(entry.image.texture);
     entry.image = image;
     entry.failed = !image;
 }
 
 void ThumbnailCache::process(Renderer& renderer, AssetCache& assets, int budget)
 {
+    if (!m_retired.empty()) {
+        glDeleteTextures(static_cast<GLsizei>(m_retired.size()), m_retired.data());
+        m_retired.clear();
+    }
     if (m_queue.empty())
         return;
     GpuScope scope(renderer.profiler(), "Thumbnails");

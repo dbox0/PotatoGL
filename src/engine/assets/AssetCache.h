@@ -56,6 +56,14 @@ public:
         std::size_t joints = 0;
     };
 
+    // A skybox cubemap and the hemisphere ambient that matches it
+    struct Environment
+    {
+        GLuint cubemap = 0;  // GL_TEXTURE_CUBE_MAP, RGB16F, mipmapped; 0 if it can't be loaded
+        glm::vec3 skyAmbient{0.0f};
+        glm::vec3 groundAmbient{0.0f};
+    };
+
 private:
     struct Texture2D
     {
@@ -63,6 +71,12 @@ private:
         std::filesystem::file_time_type imageTime;
         std::filesystem::file_time_type metaTime;
         SpriteInfo info;
+    };
+
+    struct EnvironmentEntry
+    {
+        Environment environment;
+        std::filesystem::file_time_type imageTime;
     };
 
     struct MaterialEntry
@@ -105,8 +119,10 @@ private:
     std::unordered_map<TextureId, const SpriteInfo*> m_spriteInfo;  // into m_textures2D's nodes, which don't move
     std::chrono::steady_clock::time_point m_lastTexturePoll;
     std::unordered_map<std::string, std::unique_ptr<Font>> m_fonts;  // nullptr = failed
+    std::unordered_map<std::string, EnvironmentEntry> m_environments;
 
     bool loadTexture2D(const std::string& path, Texture2D& entry);
+    bool loadEnvironment(const std::string& path, EnvironmentEntry& entry);
 
     Material toRenderer(const MaterialAsset& asset);
 
@@ -160,12 +176,15 @@ public:
     SpriteMeta spriteMeta(const std::string& path);
     // Applies right away; save also writes the .meta
     void setSpriteMeta(const std::string& path, const SpriteMeta& meta, bool save);
+    // An equirectangular panorama (.hdr, or an 8-bit image, linearized) converted to a cubemap.
+    // Reloaded in place when the image changes.
+    const Environment& environment(const std::string& path);
     // .ttf / .otf; empty = DefaultFont. nullptr if it can't be loaded.
     Font* font(const std::string& path);
     static constexpr const char* DefaultFont = "assets/Fonts/NotoSans-Regular.ttf";
 
     void pollTextureChanges();  // cheap to call every frame, checks file times twice a second
-    void releaseTextures();     // and fonts; before the GL context is destroyed
+    void releaseTextures();     // and fonts and environments; before the GL context is destroyed
 
     AssetCache();
     ~AssetCache();

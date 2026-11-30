@@ -20,7 +20,8 @@ AssetKind assetKindOf(std::string_view path)
         return AssetKind::Prefab;
     if (ext == "mat")
         return AssetKind::Material;
-    if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" || ext == "psd" || ext == "gif")
+    if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" || ext == "bmp" || ext == "psd" || ext == "gif" ||
+        ext == "hdr")
         return AssetKind::Texture;
     if (ext == "glb" || ext == "gltf" || ext == "fbx" || ext == "obj")
         return AssetKind::Model;

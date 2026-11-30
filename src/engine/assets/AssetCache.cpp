@@ -1,5 +1,6 @@
 #include "AssetCache.h"
 
+#include "engine/assets/Environment.h"
 #include "engine/assets/Image.h"
 #include "engine/assets/Model.h"
 #include "engine/assets/Primitives.h"
@@ -384,6 +385,44 @@ bool AssetCache::loadTexture2D(const std::string& path, Texture2D& entry)
     return true;
 }
 
+bool AssetCache::loadEnvironment(const std::string& path, EnvironmentEntry& entry)
+{
+    const std::string file = resourcePath(path);
+    entry.imageTime = fileTime(file);
+    const std::optional<HdrImageData> image = loadImageHdr(file);
+    if (!image)
+        return false;
+    const CubemapData cube = cubemapFromPanorama(*image);
+    if (cube.size == 0)
+        return false;
+    Environment& env = entry.environment;
+    if (env.cubemap == 0)
+        glGenTextures(1, &env.cubemap);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, env.cubemap);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    for (int face = 0; face < 6; ++face)
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB16F, cube.size, cube.size, 0, GL_RGB, GL_FLOAT,
+                     cube.faces[static_cast<std::size_t>(face)].data());
+    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    for (const GLenum wrap : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R})
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, wrap, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    env.skyAmbient = cube.skyAverage;
+    env.groundAmbient = cube.groundAverage;
+    return true;
+}
+
+const AssetCache::Environment& AssetCache::environment(const std::string& path)
+{
+    if (const auto it = m_environments.find(path); it != m_environments.end())
+        return it->second.environment;
+    EnvironmentEntry& entry = m_environments[path];
+    loadEnvironment(path, entry);
+    return entry.environment;
+}
+
 TextureId AssetCache::texture2D(const std::string& path)
 {
     if (const auto it = m_textures2D.find(path); it != m_textures2D.end())
@@ -433,6 +472,10 @@ void AssetCache::pollTextureChanges()
         if (loadTexture2D(path, entry) && before == InvalidTexture)
             m_spriteInfo[entry.id] = &entry.info;
     }
+    for (auto& [path, entry] : m_environments) {
+        if (fileTime(resourcePath(path)) != entry.imageTime)
+            loadEnvironment(path, entry);
+    }
 }
 
 AssetCache::AssetCache() = default;
@@ -456,6 +499,9 @@ void AssetCache::releaseTextures()
         glDeleteTextures(1, &entry.id);
     m_textures2D.clear();
     m_spriteInfo.clear();
+    for (auto& [path, entry] : m_environments)
+        glDeleteTextures(1, &entry.environment.cubemap);
+    m_environments.clear();
 }
 
 void AssetCache::rename(const std::string& from, const std::string& to)
@@ -466,6 +512,7 @@ void AssetCache::rename(const std::string& from, const std::string& to)
         if (entry.id != InvalidTexture)
             m_spriteInfo[entry.id] = &entry.info;
     }
+    renameKeys(m_environments, from, to);
     renameKeys(m_models, from, to);
     renameKeys(m_modelInfo, from, to);
     renameKeys(m_modelMetas, from, to);

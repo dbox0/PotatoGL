@@ -115,6 +115,29 @@ struct SpotLight{
     float outerDeg = 30.0f;
 };
 
+// The scene's background and hemisphere ambient; the first enabled one counts, anywhere in
+// the scene. Without one the defaults apply: the procedural sky. Colors are linear.
+struct Skybox
+{
+    Renderer::SkyType type = Renderer::SkyType::Procedural;
+    std::string texture;  // Cubemap: equirectangular panorama (.hdr, .png, ...); Custom: uSkybox
+    std::string shader;   // Custom: fragment shader, see docs/Skybox.md
+    glm::vec3 tint{1.0f};
+    float intensity = 1.0f;
+    float rotation = 0.0f;  // degrees about +Y
+    glm::vec3 zenithColor{0.20f, 0.30f, 0.48f};
+    glm::vec3 horizonColor{0.55f, 0.60f, 0.66f};
+    glm::vec3 groundColor{0.10f, 0.09f, 0.08f};
+    float sunSize = 1.0f;  // Procedural: sun disk size; 0 = none
+    glm::vec3 color{0.05f, 0.05f, 0.06f};  // Color: the background
+    // Hemisphere ambient follows the sky: the panorama's averages for Cubemap, else the
+    // zenith/horizon blend above and the ground color below
+    bool ambientFromSky = true;
+    glm::vec3 ambientSky{0.30f, 0.36f, 0.45f};  // when not from the sky
+    glm::vec3 ambientGround{0.10f, 0.09f, 0.08f};
+    float ambientIntensity = 1.0f;
+};
+
 // ANIMATION
 // Saved fields first; the rest is runtime state, rebuilt by the AnimationSystem after load,
 // copy or undo like MeshRenderer::model

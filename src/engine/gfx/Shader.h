@@ -36,6 +36,7 @@ public:
     // True only if a source file changed and the new program linked
     bool reloadIfChanged();
     const std::string& lastError() const { return m_lastError; }
+    bool valid() const { return m_program != 0; }
 
     void use() const;
     GLint uniformLocation(const char* name) const;

@@ -180,6 +180,8 @@ add_library(PotatoEngine STATIC
         src/engine/assets/AssetCache.h
         src/engine/assets/AssetTypes.cpp
         src/engine/assets/AssetTypes.h
+        src/engine/assets/Environment.cpp
+        src/engine/assets/Environment.h
         src/engine/assets/FbxLoader.cpp
         src/engine/assets/FbxLoader.h
         src/engine/assets/GltfLoader.cpp

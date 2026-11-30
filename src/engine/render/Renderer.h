@@ -24,6 +24,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using ModelId = std::uint32_t;
@@ -129,6 +130,33 @@ public:
         bool fxaa = true;
     };
 
+    enum class SkyType
+    {
+        Procedural,  // shaders/skybox/procedural.frag
+        Cubemap,     // shaders/skybox/cubemap.frag sampling cubemap
+        Custom,      // shader
+        Color,       // no sky drawn: cleared to color
+    };
+
+    // The background, drawn after the opaque scene wherever it left the far plane. Colors are
+    // linear. Procedural, a missing cubemap or a custom shader that doesn't compile fall back
+    // to the procedural sky.
+    struct Skybox
+    {
+        SkyType type = SkyType::Color;
+        GLuint cubemap = 0;  // GL_TEXTURE_CUBE_MAP, uSkybox at unit 0 for Cubemap and Custom
+        std::string shader;  // Custom: fragment shader file (absolute); the contract is in procedural.frag
+        glm::vec3 zenith{0.20f, 0.30f, 0.48f};
+        glm::vec3 horizon{0.55f, 0.60f, 0.66f};
+        glm::vec3 ground{0.10f, 0.09f, 0.08f};
+        glm::vec3 color{0.01f, 0.01f, 0.014f};  // Color: the clear color
+        glm::vec3 tint{1.0f};
+        float intensity = 1.0f;
+        float rotationDeg = 0.0f;  // about +Y
+        float sunSize = 1.0f;      // procedural sun disk; 0 = none
+        float time = 0.0f;         // seconds, for animated custom skies
+    };
+
 private:
     struct Submesh
     {
@@ -203,6 +231,10 @@ private:
     Shader m_cullShader;
     Shader m_spriteShader;
     Shader m_spritePickShader;
+    Shader m_skyProceduralShader;
+    Shader m_skyCubemapShader;
+    // Custom skybox shaders by file; kept when they fail to compile, so hot reload can fix them
+    std::unordered_map<std::string, std::unique_ptr<Shader>> m_customSkyShaders;
     RenderTarget m_windowTarget;  // HDR scene for render(target = nullptr)
     ShadowMap m_shadowMap;
     LightClusters m_clusters;
@@ -221,7 +253,7 @@ private:
     std::vector<LightData> m_lights;
     std::vector<GpuMaterial> m_materials;
     bool m_materialsDirty = true;
-    glm::vec3 m_clearColor{0.01f, 0.01f, 0.014f};
+    Skybox m_skybox;
     glm::vec3 m_sunDirection{0.0f, 1.0f, 0.0f};
     glm::vec3 m_sunRadiance{0.0f};
     glm::vec3 m_skyColor{0.30f, 0.36f, 0.45f};
@@ -388,6 +420,9 @@ private:
     // sortDepth: back to front by it (view-space depth = dot(xyz, pos) + w) within each sortOrder
     void buildSprites(const glm::vec4* sortDepth);
     void drawSprites() const;
+    // The shader m_skybox draws with; nullptr: none (SkyType::Color)
+    const Shader* skyShader();
+    void drawSky(const ViewMatrices& view);
     void setLightingUniforms(const Shader& shader, const glm::mat4& viewProj, const glm::vec4& eye,
                              const glm::vec4& viewDepth, int width, int height, bool shadows) const;
     Skin* skinSlot(SkinId id);
@@ -452,6 +487,8 @@ public:
         m_skyColor = sky;
         m_groundColor = ground;
     }
+    void setSkybox(Skybox sky)    { m_skybox = std::move(sky); }
+    const Skybox& skybox() const  { return m_skybox; }
     void setExposure(float exposure) { m_post.exposure = exposure; }
     float exposure() const           { return m_post.exposure; }
     PostProcessSettings& postProcess() { return m_post; }

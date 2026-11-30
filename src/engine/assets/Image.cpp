@@ -28,6 +28,22 @@ std::optional<ImageData> loadImage(const std::string& path)
     return takePixels(pixels, w, h);
 }
 
+std::optional<HdrImageData> loadImageHdr(const std::string& path)
+{
+    int w, h, channels;
+    float* pixels = stbi_loadf(path.c_str(), &w, &h, &channels, 3);
+    if (!pixels) {
+        std::fprintf(stderr, "Failed to load %s: %s\n", path.c_str(), stbi_failure_reason());
+        return std::nullopt;
+    }
+    HdrImageData image;
+    image.width = w;
+    image.height = h;
+    image.rgb.assign(pixels, pixels + static_cast<std::size_t>(w) * h * 3);
+    stbi_image_free(pixels);
+    return image;
+}
+
 std::optional<ImageData> loadImageFromMemory(const unsigned char* data, std::size_t size)
 {
     int w, h, channels;

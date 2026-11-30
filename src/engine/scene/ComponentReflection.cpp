@@ -211,6 +211,25 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&SpotLight::innerDeg>("innerDeg", "Inner Angle", 0.5f)
         .field<&SpotLight::outerDeg>("outerDeg", "Outer Angle", 0.5f);
 
+    components.add<Skybox>("Skybox")
+        .inCategory("Rendering")
+        .field<&Skybox::type>("type")
+        .options({"Procedural", "Cubemap (HDRI)", "Custom Shader", "Solid Color"})
+        .field<&Skybox::texture>("texture").asset(AssetKind::Texture)
+        .field<&Skybox::shader>("shader").asset(AssetKind::Shader)
+        .field<&Skybox::tint>("tint", 0.01f).color()
+        .field<&Skybox::intensity>("intensity", 0.01f)
+        .field<&Skybox::rotation>("rotation", 0.5f)
+        .field<&Skybox::zenithColor>("zenithColor", 0.01f).color()
+        .field<&Skybox::horizonColor>("horizonColor", 0.01f).color()
+        .field<&Skybox::groundColor>("groundColor", 0.01f).color()
+        .field<&Skybox::sunSize>("sunSize", 0.01f)
+        .field<&Skybox::color>("color", 0.01f).color()
+        .field<&Skybox::ambientFromSky>("ambientFromSky")
+        .field<&Skybox::ambientSky>("ambientSky", 0.01f).color()
+        .field<&Skybox::ambientGround>("ambientGround", 0.01f).color()
+        .field<&Skybox::ambientIntensity>("ambientIntensity", 0.01f);
+
     components.add<Disabled>("Disabled");
 
     // Removing it unpacks the instance: a plain copy from then on
