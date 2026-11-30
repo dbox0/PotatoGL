@@ -17,7 +17,7 @@ two cascades.
 
 ## Settings
 
-`Renderer::shadowSettings()`, edited under **Debug > Renderer**:
+`Renderer::shadowSettings()`, edited in **Window > Shadows**:
 
 | Field | |
 |---|---|
@@ -32,7 +32,7 @@ two cascades.
 
 ### Presets
 
-`ShadowSettings::preset(ShadowQuality)`, also in the panel's **Shadow preset** menu:
+`ShadowSettings::preset(ShadowQuality)`, also in the Shadows window's **Preset** menu:
 
 | Preset | Cascades | Size | Filter | Distance | Blend |
 |---|---|---|---|---|---|

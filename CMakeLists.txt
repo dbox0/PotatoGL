@@ -328,6 +328,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/InspectorPanel.h
             src/editor/PostProcessPanel.cpp
             src/editor/PostProcessPanel.h
+            src/editor/ShadowsPanel.cpp
+            src/editor/ShadowsPanel.h
             src/editor/ProfilerPanel.cpp
             src/editor/ProfilerPanel.h
             src/editor/ProjectPanel.cpp

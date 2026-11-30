@@ -23,7 +23,8 @@ struct OverlayContext;
 // transform gizmo on the active object that moves the whole selection, selection outline,
 // light and camera gizmos, skeletons of selected skinned objects. Q none, W move, E rotate,
 // R scale, X local/global, hold Ctrl to snap. Preview plays Animators in Edit mode. Physics
-// draws Jolt's view of the scene (bodies, bounds, velocities, contacts) over it.
+// draws Jolt's view of the scene (bodies, bounds, velocities, contacts) over it. Icons down
+// the left edge toggle the grid, gizmos, selection outline and sky.
 // While a prefab is open it is the Prefab view: the tab says so and a bar offers Save and Back.
 class SceneViewPanel
 {
@@ -44,6 +45,12 @@ private:
     bool m_local = true;
 
     SceneGizmos m_gizmos;
+
+    // View options, the icon strip down the left edge; editor-only, never saved
+    bool m_showGrid = true;
+    bool m_showGizmos = true;   // light, camera and probe icons and their volumes
+    bool m_showOutline = true;  // the selection's outline
+    bool m_showSky = true;
 
     // Physics debug view; editor-only, never saved
     bool m_physicsDebug = false;
@@ -77,6 +84,7 @@ private:
     glm::vec3 m_dragActiveScale{1.0f};
 
     void drawToolbar(const OverlayContext& context);
+    void drawViewOptions();
     void drawPrefabBar();
     void acceptDrops(const OverlayContext& context, SceneActions& actions);
     // Where a ray through the screen point meets the ground (y = 0), or a point in front of the camera

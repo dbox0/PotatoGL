@@ -9,6 +9,7 @@
 #include "editor/EditHistory.h"
 #include "editor/InspectorPanel.h"
 #include "editor/PostProcessPanel.h"
+#include "editor/ShadowsPanel.h"
 #include "editor/ProfilerPanel.h"
 #include "editor/ProjectPanel.h"
 #include "editor/SceneActions.h"
@@ -39,6 +40,7 @@ private:
     InspectorPanel m_inspectorPanel;
     ProfilerPanel m_profilerPanel;
     PostProcessPanel m_postProcessPanel;
+    ShadowsPanel m_shadowsPanel;
     ConsolePanel m_consolePanel;
     ProjectPanel m_projectPanel;
     SceneViewPanel m_sceneView;

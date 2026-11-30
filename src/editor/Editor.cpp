@@ -197,6 +197,7 @@ void Editor::update(const OverlayContext& context)
     m_debugPanel.draw(context);
     m_profilerPanel.draw(context.renderer.profiler());
     m_postProcessPanel.draw(context.renderer);
+    m_shadowsPanel.draw(context.renderer);
     m_hierarchyPanel.draw(context.scene, context.components, m_history, m_selection, m_actions);
     m_projectPanel.setComponents(&context.components);
     m_projectPanel.draw(m_thumbnails);
@@ -354,7 +355,6 @@ void Editor::drawDockSpace()
         ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.25f, nullptr, &center);
         const ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.6f, nullptr, &right);
         const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, nullptr, &center);
-        const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.2f, nullptr, &center);
         ImGui::DockBuilderDockWindow(m_gameView.name(), center);
         ImGui::DockBuilderDockWindow(m_sceneView.name(), center);
         ImGui::DockBuilderDockWindow(CanvasPanel::WindowName, center);
@@ -362,7 +362,9 @@ void Editor::drawDockSpace()
         ImGui::DockBuilderDockWindow("Inspector", rightBottom);
         ImGui::DockBuilderDockWindow(ProjectPanel::WindowName, bottom);
         ImGui::DockBuilderDockWindow(ConsolePanel::WindowName, bottom);
-        ImGui::DockBuilderDockWindow("Debug", left);
+        // Closed by default; they open as tabs next to the Inspector
+        ImGui::DockBuilderDockWindow(DebugPanel::WindowName, rightBottom);
+        ImGui::DockBuilderDockWindow(ShadowsPanel::WindowName, rightBottom);
         ImGui::DockBuilderFinish(dockId);
         m_selectSceneTab = true;
     }
@@ -473,6 +475,8 @@ void Editor::drawMenuBar(const OverlayContext& context)
         ImGui::MenuItem("Profiler", nullptr, &m_profilerPanel.open());
         ImGui::MenuItem("Console", nullptr, &m_consolePanel.open());
         ImGui::MenuItem(PostProcessPanel::WindowName, nullptr, &m_postProcessPanel.open());
+        ImGui::MenuItem(ShadowsPanel::WindowName, nullptr, &m_shadowsPanel.open());
+        ImGui::MenuItem(DebugPanel::WindowName, nullptr, &m_debugPanel.open());
         if (ImGui::MenuItem("Canvas", nullptr, m_canvasPanel.open()))
             m_canvasPanel.focus();
         if (ImGui::MenuItem("Animator", nullptr, m_animator.visible()))
@@ -1138,6 +1142,7 @@ void Editor::updateViewer(const OverlayContext& context)
     drawMenuBar(context);
     m_profilerPanel.draw(context.renderer.profiler());
     m_postProcessPanel.draw(context.renderer);
+    m_shadowsPanel.draw(context.renderer);
     m_consolePanel.draw(0);
     m_viewer.setShortcutsBlocked(m_animator.focused());
     m_viewer.draw(context);

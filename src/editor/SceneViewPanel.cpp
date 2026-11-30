@@ -19,7 +19,9 @@
 #include <imgui.h>
 #include <ImGuizmo.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <string>
 
@@ -103,16 +105,19 @@ void SceneViewPanel::draw(const OverlayContext& context, EditHistory& history, S
                 SceneGizmos::drawLines(drawList, gizmoView, m_physicsLines);
             }
         }
-        m_gizmos.draw(drawList, context.scene, selection, gizmoView);
+        if (m_showGizmos)
+            m_gizmos.draw(drawList, context.scene, selection, gizmoView);
         drawList->PopClipRect();
 
         drawToolbar(context);
+        drawViewOptions();
         drawPrefabBar();
         drawGizmo(context, history, selection);
         handleHotkeys(context);
 
         if (clicked && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
-            if (const entt::entity icon = m_gizmos.pick({mouse.x, mouse.y}); icon != entt::null) {
+            if (const entt::entity icon = m_showGizmos ? m_gizmos.pick({mouse.x, mouse.y}) : entt::null;
+                icon != entt::null) {
                 applyPick(selection, icon, additive);
             } else {
                 const ImVec2 scale = io.DisplayFramebufferScale;
@@ -196,6 +201,108 @@ void SceneViewPanel::drawToolbar(const OverlayContext& context)
         ImGui::Checkbox("Contacts", &s.contacts);
         ImGui::SetItemTooltip("Point and normal of each touching pair (Play mode)");
         ImGui::EndPopup();
+    }
+}
+
+// Icons drawn with the draw list, so they need no icon font and stay sharp at any DPI.
+// Each fits a square of side s centred on c.
+namespace icons {
+
+constexpr float Pi = 3.14159265f;
+
+static void grid(ImDrawList* dl, ImVec2 c, float s, ImU32 col)
+{
+    const float h = s * 0.42f, t = std::max(1.0f, s * 0.07f);
+    for (int i = 0; i < 4; ++i) {
+        const float o = -h + 2.0f * h * static_cast<float>(i) / 3.0f;
+        dl->AddLine(ImVec2(c.x + o, c.y - h), ImVec2(c.x + o, c.y + h), col, t);
+        dl->AddLine(ImVec2(c.x - h, c.y + o), ImVec2(c.x + h, c.y + o), col, t);
+    }
+}
+
+// A light bulb: what gizmos mostly mark
+static void gizmos(ImDrawList* dl, ImVec2 c, float s, ImU32 col)
+{
+    const float t = std::max(1.0f, s * 0.08f);
+    const float r = s * 0.25f;
+    const ImVec2 bulb(c.x, c.y - s * 0.1f);
+    dl->PathArcTo(bulb, r, 0.75f * Pi, 2.25f * Pi, 16);
+    dl->PathLineTo(ImVec2(c.x + r * 0.45f, c.y + s * 0.24f));
+    dl->PathLineTo(ImVec2(c.x - r * 0.45f, c.y + s * 0.24f));
+    dl->PathStroke(col, ImDrawFlags_Closed, t);
+    dl->AddLine(ImVec2(c.x - r * 0.45f, c.y + s * 0.36f), ImVec2(c.x + r * 0.45f, c.y + s * 0.36f), col, t);
+}
+
+// A filled shape inside an orange ring
+static void outline(ImDrawList* dl, ImVec2 c, float s, ImU32 col)
+{
+    dl->AddCircle(c, s * 0.36f, IM_COL32(255, 110, 30, (col >> IM_COL32_A_SHIFT) & 0xFF), 20,
+                  std::max(1.5f, s * 0.11f));
+    dl->AddCircleFilled(c, s * 0.22f, col, 20);
+}
+
+// The sun over the horizon
+static void sky(ImDrawList* dl, ImVec2 c, float s, ImU32 col)
+{
+    const float t = std::max(1.0f, s * 0.08f);
+    const ImVec2 sun(c.x, c.y + s * 0.18f);
+    const float r = s * 0.2f;
+    dl->PathArcTo(sun, r, Pi, 2.0f * Pi, 12);
+    dl->PathFillConvex(col);
+    for (int i = 0; i < 5; ++i) {
+        const float a = Pi + Pi * static_cast<float>(i) / 4.0f;
+        const ImVec2 d(std::cos(a), std::sin(a));
+        dl->AddLine(ImVec2(sun.x + d.x * r * 1.4f, sun.y + d.y * r * 1.4f),
+                    ImVec2(sun.x + d.x * r * 2.0f, sun.y + d.y * r * 2.0f), col, t);
+    }
+    dl->AddLine(ImVec2(c.x - s * 0.42f, sun.y), ImVec2(c.x + s * 0.42f, sun.y), col, t);
+}
+
+}  // namespace icons
+
+// Vertical strip of toggle icons at the left edge, under the tool row
+void SceneViewPanel::drawViewOptions()
+{
+    using IconFn = void (*)(ImDrawList*, ImVec2, float, ImU32);
+    struct Toggle
+    {
+        const char* id;
+        const char* tooltip;
+        bool* value;
+        IconFn icon;
+    };
+    const Toggle toggles[] = {
+        {"##ShowGrid", "Grid", &m_showGrid, icons::grid},
+        {"##ShowGizmos", "Gizmos: light, camera and probe icons and their volumes", &m_showGizmos, icons::gizmos},
+        {"##ShowOutline", "Selection outline", &m_showOutline, icons::outline},
+        {"##ShowSky", "Skybox (off: flat grey background; reflections keep the sky)", &m_showSky, icons::sky},
+    };
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float size = std::round(ImGui::GetFrameHeight() * 1.3f);
+    const float gap = 2.0f;
+    const ImVec2 origin(m_view.imageX() + 8.0f, m_view.imageY() + 8.0f + ImGui::GetFontSize() + style.FramePadding.y * 2.0f + 8.0f);
+    const float height = static_cast<float>(std::size(toggles)) * (size + gap) - gap;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(origin.x - 3.0f, origin.y - 3.0f), ImVec2(origin.x + size + 3.0f, origin.y + height + 3.0f),
+                      IM_COL32(20, 20, 22, 170), style.FrameRounding + 3.0f);
+    for (std::size_t i = 0; i < std::size(toggles); ++i) {
+        const Toggle& t = toggles[i];
+        const ImVec2 pos(origin.x, origin.y + static_cast<float>(i) * (size + gap));
+        ImGui::SetCursorScreenPos(pos);
+        if (ImGui::InvisibleButton(t.id, ImVec2(size, size)))
+            *t.value = !*t.value;
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::SetItemTooltip("%s", t.tooltip);
+
+        const ImVec2 max(pos.x + size, pos.y + size);
+        if (*t.value)
+            dl->AddRectFilled(pos, max, IM_COL32(51, 115, 204, ImGui::IsItemActive() ? 255 : 220), style.FrameRounding);
+        else if (hovered)
+            dl->AddRectFilled(pos, max, ImGui::GetColorU32(ImGuiCol_ButtonHovered), style.FrameRounding);
+        const ImU32 color = *t.value ? IM_COL32(255, 255, 255, 255) : IM_COL32(170, 170, 170, hovered ? 255 : 200);
+        t.icon(dl, ImVec2(pos.x + size * 0.5f, pos.y + size * 0.5f), size * 0.8f, color);
     }
 }
 
@@ -408,7 +515,13 @@ void SceneViewPanel::render(const OverlayContext& context, Selection& selection)
     const glm::mat4 viewProj = view.viewProj();
     {
         GpuScope scope(profiler, "Scene");
+        context.renderer.setSkyVisible(m_showSky);
         context.renderer.render(view, target);
+        context.renderer.setSkyVisible(true);
+    }
+    if (m_showGrid) {
+        GpuScope scope(profiler, "Grid");
+        context.renderer.drawGrid(target, view);
     }
 
     const entt::registry& registry = context.scene.registry();
@@ -431,7 +544,7 @@ void SceneViewPanel::render(const OverlayContext& context, Selection& selection)
             applyPick(selection, hit, m_pickAdditive);
         }
     }
-    if (hasSelection && context.renderer.hasHighlight()) {
+    if (m_showOutline && hasSelection && context.renderer.hasHighlight()) {
         {
             GpuScope scope(profiler, "Outline mask");
             context.renderer.renderMask(viewProj, target, m_outline);

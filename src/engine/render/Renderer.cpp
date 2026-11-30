@@ -99,6 +99,7 @@ std::unique_ptr<Renderer> Renderer::create(const Config& config)
         !renderer->m_dilateShader.load(enginePath("shaders/fullscreen.vert"), enginePath("shaders/dilate.frag")) ||
         !renderer->m_outlineShader.load(enginePath("shaders/fullscreen.vert"), enginePath("shaders/outline.frag")) ||
         !renderer->m_tonemapShader.load(enginePath("shaders/fullscreen.vert"), enginePath("shaders/tonemap.frag")) ||
+        !renderer->m_gridShader.load(enginePath("shaders/fullscreen.vert"), enginePath("shaders/grid.frag")) ||
         !renderer->m_depthShader.load(meshVert, enginePath("shaders/depth.frag")) ||
         !renderer->m_skinShader.loadCompute(enginePath("shaders/skin.comp")) ||
         !renderer->m_cullShader.loadCompute(enginePath("shaders/cull.comp")) ||
@@ -203,6 +204,8 @@ const std::string& Renderer::shaderError() const
         return m_outlineShader.lastError();
     if (!m_tonemapShader.lastError().empty())
         return m_tonemapShader.lastError();
+    if (!m_gridShader.lastError().empty())
+        return m_gridShader.lastError();
     if (!m_depthShader.lastError().empty())
         return m_depthShader.lastError();
     if (!m_cullShader.lastError().empty())
@@ -1493,7 +1496,9 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
 
     scene->bindHdr();
     glViewport(0, 0, width, height);
-    const glm::vec3 clear = m_skybox.type == SkyType::Color ? m_skybox.color * m_skybox.intensity : glm::vec3(0.0f);
+    const glm::vec3 clear = !m_skyVisible                    ? glm::vec3(0.05f)
+                            : m_skybox.type == SkyType::Color ? m_skybox.color * m_skybox.intensity
+                                                              : glm::vec3(0.0f);
     glClearColor(clear.r, clear.g, clear.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -1542,7 +1547,7 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glDepthMask(GL_TRUE);
     }
 
-    {
+    if (m_skyVisible) {
         GpuScope scope(m_profiler, "Skybox");
         drawSky(view);
     }
@@ -1782,6 +1787,35 @@ void Renderer::drawOutline(const RenderTarget& target, const OutlineMask& mask, 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+void Renderer::drawGrid(const RenderTarget& target, const ViewMatrices& view)
+{
+    if (!target.valid())
+        return;
+    const glm::mat4 viewProj = view.viewProj();
+    const glm::vec3 camera(glm::inverse(view.view)[3]);
+    target.bind();
+    glViewport(0, 0, target.width(), target.height());
+    glEnable(GL_FRAMEBUFFER_SRGB);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glBindVertexArray(m_emptyVao);
+    m_gridShader.use();
+    Shader::setMat4(m_gridShader.uniformLocation("uViewProj"), viewProj);
+    Shader::setMat4(m_gridShader.uniformLocation("uInvViewProj"), glm::inverse(viewProj));
+    glUniform2f(m_gridShader.uniformLocation("uInvSize"), 1.0f / static_cast<float>(target.width()),
+                1.0f / static_cast<float>(target.height()));
+    glUniform3fv(m_gridShader.uniformLocation("uCameraPos"), 1, &camera.x);
+    // Higher up, the grid reaches farther
+    glUniform1f(m_gridShader.uniformLocation("uFadeDistance"), std::max(60.0f, 12.0f * std::abs(camera.y)));
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 void Renderer::reloadShaders()
 {
     const bool mesh = m_shader.reload();
@@ -1790,6 +1824,7 @@ void Renderer::reloadShaders()
     const bool dilate = m_dilateShader.reload();
     const bool outline = m_outlineShader.reload();
     const bool tonemap = m_tonemapShader.reload();
+    m_gridShader.reload();
     const bool depth = m_depthShader.reload();
     const bool cull = m_cullShader.reload();
     m_skinShader.reload();
@@ -1819,6 +1854,8 @@ void Renderer::pollShaderChanges()
     const bool dilate = m_dilateShader.reloadIfChanged();
     const bool outline = m_outlineShader.reloadIfChanged();
     const bool tonemap = m_tonemapShader.reloadIfChanged();
+    if (m_gridShader.reloadIfChanged())
+        std::printf("Grid shader reloaded\n");
     const bool depth = m_depthShader.reloadIfChanged();
     const bool cull = m_cullShader.reloadIfChanged();
     const bool skin = m_skinShader.reloadIfChanged();

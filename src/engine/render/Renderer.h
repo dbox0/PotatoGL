@@ -298,6 +298,7 @@ private:
     Shader m_dilateShader;
     Shader m_outlineShader;
     Shader m_tonemapShader;
+    Shader m_gridShader;
     Shader m_depthShader;
     Shader m_skinShader;
     Shader m_cullShader;
@@ -358,6 +359,7 @@ private:
     float m_renderScale = 1.0f;
     bool m_lightsDirty = true;
     bool m_depthPrepass = false;
+    bool m_skyVisible = true;
     ShadowSettings m_shadowSettings;
     // Every cascade shares the light's rotation; each cascade's orthographic projection to
     // uv + depth is then a scale and an offset
@@ -659,6 +661,13 @@ public:
     // Draws over target within width pixels outside the mask from renderMask; color is linear
     void drawOutline(const RenderTarget& target, const OutlineMask& mask, const glm::vec4& color, int width);
     bool hasHighlight() const { return m_highlightCount > 0; }
+    // Editor ground grid on the y = 0 plane over target's display, hidden by the scene's depth.
+    // After render() into the same target.
+    void drawGrid(const RenderTarget& target, const ViewMatrices& view);
+    // Off: render() leaves the background a flat grey instead of drawing the sky (editor views).
+    // Reflections still show the sky.
+    void setSkyVisible(bool visible) { m_skyVisible = visible; }
+    bool skyVisible() const          { return m_skyVisible; }
 
     void reloadShaders();
     void pollShaderChanges();  // cheap to call every frame, checks file times twice a second
