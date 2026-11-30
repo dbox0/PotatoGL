@@ -429,6 +429,7 @@ private:
         }
         if (!material->emissive_texture.texture)
             out.emission = glm::make_vec3(material->emissive_factor);
+        out.transparent = material->alpha_mode == cgltf_alpha_mode_blend;
         slot = static_cast<int>(m_model.materials.size());
         m_model.materials.push_back(out);
         return slot;

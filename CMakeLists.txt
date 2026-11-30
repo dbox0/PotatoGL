@@ -249,6 +249,8 @@ add_library(PotatoEngine STATIC
         src/engine/scene/Scene.h
         src/engine/scene/SceneSerializer.cpp
         src/engine/scene/SceneSerializer.h
+        src/engine/scene/TagsAndLayers.cpp
+        src/engine/scene/TagsAndLayers.h
         src/engine/scene/Transform.cpp
         src/engine/scene/Transform.h
         src/engine/script/GameObject.h

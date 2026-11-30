@@ -14,7 +14,7 @@
         },
         "MeshRenderer": {
           "mesh": "builtin:cube",
-          "material": "assets/Transparent.mat"
+          "material": "assets/Materials/Transparent.mat"
         }
       }
     },
@@ -32,7 +32,7 @@
         },
         "MeshRenderer": {
           "mesh": "builtin:cube",
-          "material": "assets/Transparent.mat"
+          "material": "assets/Materials/Transparent.mat"
         }
       }
     }

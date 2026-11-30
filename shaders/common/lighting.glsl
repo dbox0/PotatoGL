@@ -36,22 +36,76 @@ uniform mat4 uShadowMatrix;  // world to shadow map uv + depth
 uniform float uShadowNormalOffset;
 uniform float uShadowDistance;
 
+const float PI = 3.14159265;
+
 struct Surface {
-    vec3 diffuse;
-    vec3 f0;          // specular color at normal incidence; 0 = diffuse only
-    float shininess;
+    vec3 diffuse;     // albedo of the diffuse lobe
+    vec3 f0;          // specular color at normal incidence; below 0.02 (sprites: 0) = no specular
+    float roughness;  // GGX alpha = perceptual roughness squared, > 0
 };
 
-// Normalized Blinn-Phong: highlight energy stays constant as the shininess changes
+// Light intensities are in the engine's units: a white light of intensity 1 hitting a white
+// diffuse surface head-on gives it radiance 1 (Lambert without the 1/pi). The specular lobe
+// is scaled by pi to match.
+
+// Trowbridge-Reitz (GGX) distribution
+float distributionGgx(float nh, float a) {
+    float a2 = a * a;
+    float d = (nh * a2 - nh) * nh + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Height-correlated Smith visibility, Hammon's approximation; includes the 1 / (4 nl nv)
+float visibilitySmithGgx(float nl, float nv, float a) {
+    return 0.5 / max(mix(2.0 * nl * nv, nl + nv, a), 1e-5);
+}
+
+// Schlick; f0 under 0.02 (no real material) turns specular off, so diffuse-only surfaces get no rim
+vec3 fresnelSchlick(vec3 f0, float vh) {
+    float fc = pow(1.0 - vh, 5.0);
+    return f0 + (clamp(50.0 * f0.g, 0.0, 1.0) - f0) * fc;
+}
+
+// Lambert diffuse + Cook-Torrance GGX specular
 vec3 shade(Surface s, vec3 n, vec3 v, vec3 l, vec3 radiance) {
-    float ndl = max(dot(n, l), 0.0);
+    float nl = dot(n, l);
+    if (nl <= 0.0)
+        return vec3(0.0);
     vec3 h = normalize(l + v);
-    vec3 spec = s.f0 * ((s.shininess + 8.0) * 0.125 * pow(max(dot(n, h), 0.0), s.shininess));
-    return (s.diffuse + spec) * radiance * ndl;
+    float nv = max(dot(n, v), 1e-4);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    vec3 spec = fresnelSchlick(s.f0, vh) * (distributionGgx(nh, s.roughness) * visibilitySmithGgx(nl, nv, s.roughness) * PI);
+    return (s.diffuse + spec) * radiance * nl;
+}
+
+// Pre-integrated specular for an environment, analytic fit (Karis 2014, mobile)
+vec3 environmentBrdf(vec3 f0, float perceptualRoughness, float nv) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = perceptualRoughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + clamp(50.0 * f0.g, 0.0, 1.0) * ab.y;
+}
+
+// Normal variance across the pixel widens the lobe, so thin highlights on curved or distant
+// surfaces don't sparkle (Kaplanyan 2016, Tokuyoshi 2017). Takes and returns GGX alpha.
+float specularAntiAlias(vec3 n, float a) {
+    vec3 dx = dFdx(n), dy = dFdy(n);
+    float variance = 0.25 * (dot(dx, dx) + dot(dy, dy));
+    return sqrt(clamp(a * a + min(2.0 * variance, 0.18), 0.0, 1.0));
 }
 
 vec3 hemisphere(vec3 dir) {
     return mix(uGroundColor, uSkyColor, dir.y * 0.5 + 0.5);
+}
+
+// Hemisphere ambient for both lobes. Rough surfaces reflect along a direction bent towards the normal.
+vec3 ambientLighting(Surface s, vec3 n, vec3 v, float perceptualRoughness) {
+    float nv = max(dot(n, v), 1e-4);
+    vec3 r = normalize(mix(reflect(-v, n), n, perceptualRoughness * perceptualRoughness));
+    return s.diffuse * hemisphere(n) + environmentBrdf(s.f0, perceptualRoughness, nv) * hemisphere(r);
 }
 
 // Inverse square, windowed to reach exactly 0 at the range (Karis 2013)

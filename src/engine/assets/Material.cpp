@@ -56,6 +56,8 @@ std::string saveMaterial(const MaterialAsset& m)
     json root = json::object();
     root["version"] = MaterialVersion;
     root["shader"] = "Lit";
+    root["surface"] = m.surface == SurfaceType::Transparent ? "Transparent" : "Opaque";
+    root["preserveSpecular"] = m.preserveSpecular;
     root["baseColor"] = vecJson(m.baseColor);
     root["baseMap"] = m.baseMap;
     root["tiling"] = vecJson(m.tiling);
@@ -83,6 +85,10 @@ std::optional<MaterialAsset> loadMaterial(std::string_view text, std::string* er
     }
 
     MaterialAsset m;
+    if (const auto it = root.find("surface"); it != root.end() && it->is_string())
+        m.surface = it->get<std::string>() == "Transparent" ? SurfaceType::Transparent : SurfaceType::Opaque;
+    if (const auto it = root.find("preserveSpecular"); it != root.end() && it->is_boolean())
+        m.preserveSpecular = it->get<bool>();
     readVec(root, "baseColor", m.baseColor);
     if (const auto it = root.find("baseMap"); it != root.end() && it->is_string())
         m.baseMap = it->get<std::string>();

@@ -314,13 +314,18 @@ struct CharacterController{};
 struct AudioListener{};
 struct AudioSource{};
 
-struct Tag{};
+// Every object has a Tag and a Layer, set next to its name in the inspector. Their names
+// are the project's (engine/scene/TagsAndLayers.h).
+struct Tag
+{
+    std::string value = "Untagged";
+};
 
-// For layer masks in physics queries and PhysicsWorld::setLayerCollision; without one an
-// object is on layer 0. A Rigidbody's body collides with the layer of the Rigidbody's object.
+// For layer masks in physics queries and PhysicsWorld::setLayerCollision. A Rigidbody's
+// body collides with the layer of the Rigidbody's object.
 struct Layer
 {
-    int index = 0;  // 0-31
+    int index = 0;  // 0-31; 0 = Default
 };
 
 // Tags: empty types, EnTT stores no data for them

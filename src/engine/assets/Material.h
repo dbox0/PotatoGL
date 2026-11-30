@@ -2,16 +2,27 @@
 
 #include <glm/glm.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
-// A .mat file: the Lit shader's inputs. Colors are stored as picked (sRGB); AssetCache
-// converts them to linear for the GPU.
-//   { "version": 1, "shader": "Lit", "baseColor": [1, 1, 1, 1], "baseMap": "assets/Textures/Brick.png", ... }
+// Opaque surfaces are drawn first and write depth. Transparent ones are blended over them
+// afterwards, sorted back to front per object; they don't cast shadows.
+enum class SurfaceType : std::uint8_t
+{
+    Opaque,
+    Transparent,
+};
+
+// A .mat file: the Lit shader's inputs (metallic workflow, GGX specular). Colors are stored
+// as picked (sRGB); AssetCache converts them to linear for the GPU.
+//   { "version": 1, "shader": "Lit", "surface": "Transparent", "baseColor": [1, 1, 1, 0.5], ... }
 struct MaterialAsset
 {
-    glm::vec4 baseColor{1.0f};  // alpha is unused for now
+    SurfaceType surface = SurfaceType::Opaque;
+    bool preserveSpecular = true;  // Transparent: alpha fades only the diffuse part (glass)
+    glm::vec4 baseColor{1.0f};     // alpha (times the base map's): Transparent's opacity
     std::string baseMap;        // resource-relative texture path, empty = none
     glm::vec2 tiling{1.0f};
     glm::vec2 offset{0.0f};

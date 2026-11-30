@@ -419,6 +419,9 @@ void Editor::drawMenuBar(const OverlayContext& context)
             redo(context);
         ImGui::Separator();
         m_actions.drawEditItems(!m_selection.empty());
+        ImGui::Separator();
+        if (ImGui::MenuItem("Tags & Layers..."))
+            m_inspectorPanel.openTagsAndLayers();
         ImGui::EndMenu();
     }
 

@@ -245,6 +245,8 @@ Material AssetCache::toRenderer(const MaterialAsset& asset)
     m.metallic = asset.metallic;
     m.smoothness = asset.smoothness;
     m.textureLayer = asset.baseMap.empty() ? 0 : texture(asset.baseMap);
+    m.transparent = asset.surface == SurfaceType::Transparent;
+    m.preserveSpecular = asset.preserveSpecular;
     return m;
 }
 

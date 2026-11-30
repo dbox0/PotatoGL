@@ -109,6 +109,24 @@ public:
     }
     void setName(std::string name) const { m_scene->registry().get_or_emplace<Name>(m_entity).value = std::move(name); }
 
+    // Every object has a tag ("Untagged" by default) and a layer (0, "Default"); their names are
+    // the project's Tags & Layers (engine/scene/TagsAndLayers.h)
+    const std::string& tag() const
+    {
+        static const std::string untagged = "Untagged";
+        const Tag* tag = m_scene->registry().try_get<Tag>(m_entity);
+        return tag ? tag->value : untagged;
+    }
+    bool compareTag(std::string_view tag) const { return this->tag() == tag; }
+    void setTag(std::string tag) const { m_scene->registry().get_or_emplace<Tag>(m_entity).value = std::move(tag); }
+    int layer() const
+    {
+        const Layer* layer = m_scene->registry().try_get<Layer>(m_entity);
+        return layer ? layer->index : 0;
+    }
+    // 0-31; physics picks the change up on its next sync
+    void setLayer(int layer) const { m_scene->registry().get_or_emplace<Layer>(m_entity).index = layer & 31; }
+
     // An inactive object's scripts and gameplay systems don't run
     bool activeSelf() const { return !m_scene->registry().all_of<Disabled>(m_entity); }
     void setActive(bool active) const

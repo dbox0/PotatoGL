@@ -21,6 +21,7 @@ struct MaterialData
     float metallic = 0.0f;
     float smoothness = 0.5f;
     int texture = -1;  // index into ModelData::textures, -1 = untextured
+    bool transparent = false;  // glTF alphaMode BLEND
 };
 
 // One mesh per primitive / material part, node transforms baked in. Skinned meshes have

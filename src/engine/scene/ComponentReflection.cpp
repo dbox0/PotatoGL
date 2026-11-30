@@ -8,7 +8,10 @@
 
 void registerSceneComponents(ComponentRegistry& components)
 {
-    components.add<Name>("Name").locked().field<&Name::value>("value", "Name");
+    // Always present; edited in the inspector's header
+    components.add<Name>("Name").locked().inHeader().field<&Name::value>("value", "Name");
+    components.add<Tag>("Tag").locked().inHeader().field<&Tag::value>("value", "Tag");
+    components.add<Layer>("Layer").locked().inHeader().field<&Layer::index>("index", "Layer");
 
     // The quaternion is what's saved; the inspector edits Euler angles, which round-trip
     // through it and can flip near +-90 deg pitch
@@ -40,6 +43,7 @@ void registerSceneComponents(ComponentRegistry& components)
             0.01f);
 
     components.add<MeshRenderer>("MeshRenderer")
+        .inCategory("Rendering")
         .property(
             "mesh", "Mesh", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const MeshRenderer*>(c)->mesh; },
@@ -65,6 +69,7 @@ void registerSceneComponents(ComponentRegistry& components)
         .hidden();
 
     components.add<SkinnedMeshRenderer>("SkinnedMeshRenderer")
+        .inCategory("Rendering")
         .property(
             "mesh", "Mesh", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const SkinnedMeshRenderer*>(c)->mesh; },
@@ -85,6 +90,7 @@ void registerSceneComponents(ComponentRegistry& components)
         .asset(AssetKind::Material);
 
     components.add<Animator>("Animator")
+        .inCategory("Animation")
         .property(
             "controller", "Controller", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const Animator*>(c)->controller; },
@@ -112,6 +118,7 @@ void registerSceneComponents(ComponentRegistry& components)
         .options({"Always Animate", "Cull Update"});
 
     components.add<BoneSocket>("BoneSocket")
+        .inCategory("Animation")
         .property(
             "joint", "Joint", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const BoneSocket*>(c)->joint; },
@@ -123,6 +130,7 @@ void registerSceneComponents(ComponentRegistry& components)
         .joint();
 
     components.add<SpriteRenderer>("SpriteRenderer")
+        .inCategory("Rendering")
         .property(
             "sprite", "Sprite", FieldType::String,
             [](const void* c) -> FieldValue { return static_cast<const SpriteRenderer*>(c)->sprite; },
@@ -141,26 +149,30 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&SpriteRenderer::receiveShadows>("receiveShadows");
 
     components.add<CameraComponent>("Camera")
+        .inCategory("Rendering")
         .field<&CameraComponent::fovDeg>("fovDeg", "FOV", 0.5f)
         .field<&CameraComponent::nearPlane>("nearPlane", "Near", 0.01f)
         .field<&CameraComponent::farPlane>("farPlane", "Far", 1.0f)
         .field<&CameraComponent::orthographic>("orthographic")
         .field<&CameraComponent::orthoHeight>("orthoHeight", 0.1f);
     components.add<BoxCollider>("BoxCollider")
+        .inCategory("Physics")
         .field<&BoxCollider::center>("center", 0.01f)
         .field<&BoxCollider::size>("size", 0.01f)
         .field<&BoxCollider::isTrigger>("isTrigger");
     components.add<SphereCollider>("SphereCollider")
+        .inCategory("Physics")
         .field<&SphereCollider::center>("center", 0.01f)
         .field<&SphereCollider::radius>("radius", 0.01f)
         .field<&SphereCollider::isTrigger>("isTrigger");
     components.add<CapsuleCollider>("CapsuleCollider")
+        .inCategory("Physics")
         .field<&CapsuleCollider::center>("center", 0.01f)
         .field<&CapsuleCollider::radius>("radius", 0.01f)
         .field<&CapsuleCollider::height>("height", 0.01f)
         .field<&CapsuleCollider::isTrigger>("isTrigger");
-    components.add<Layer>("Layer").field<&Layer::index>("index", 0.1f);
     components.add<Rigidbody>("Rigidbody")
+        .inCategory("Physics")
         .field<&Rigidbody::mass>("mass", 0.01f)
         .field<&Rigidbody::linearDamping>("linearDamping", 0.01f)
         .field<&Rigidbody::angularDamping>("angularDamping", 0.01f)
@@ -176,19 +188,23 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&Rigidbody::freezeRotationY>("freezeRotationY")
         .field<&Rigidbody::freezeRotationZ>("freezeRotationZ");
     components.add<PhysicsMaterial>("PhysicsMaterial")
+        .inCategory("Physics")
         .field<&PhysicsMaterial::friction>("friction", 0.01f)
         .field<&PhysicsMaterial::bounciness>("bounciness", 0.01f);
 
     components.add<DirectionalLight>("DirectionalLight")
+        .inCategory("Lighting")
         .field<&DirectionalLight::color>("color", 0.01f).color()
         .field<&DirectionalLight::intensity>("intensity", 0.01f);
 
     components.add<PointLight>("PointLight")
+        .inCategory("Lighting")
         .field<&PointLight::color>("color", 0.01f).color()
         .field<&PointLight::intensity>("intensity", 0.01f)
         .field<&PointLight::range>("range", 0.1f);
 
     components.add<SpotLight>("SpotLight")
+        .inCategory("Lighting")
         .field<&SpotLight::color>("color", 0.01f).color()
         .field<&SpotLight::intensity>("intensity", 0.01f)
         .field<&SpotLight::range>("range", 0.1f)

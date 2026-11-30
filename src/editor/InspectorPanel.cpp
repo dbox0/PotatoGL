@@ -10,6 +10,7 @@
 #include "engine/physics/Physics.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Scene.h"
+#include "engine/scene/TagsAndLayers.h"
 #include "engine/ui/UiComponents.h"
 
 #include <glm/glm.hpp>
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -421,6 +423,7 @@ void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, con
                 ImGui::TextDisabled("%zu objects selected", m_targets.size());
             else
                 ImGui::TextDisabled("Entity %u", static_cast<unsigned>(entt::to_integral(selected)));
+            drawHeader(components);
             ImGui::PushItemWidth(-90.0f);
 
             // Shown: components every selected object has, with the same values on all
@@ -430,7 +433,7 @@ void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, con
                 return registry.all_of<RectTransform>(e);
             });
             for (const auto& info : components.all()) {
-                if (rectTransform && info->id == "Transform")
+                if (info->header || (rectTransform && info->id == "Transform"))
                     continue;
                 if (!info->isScript && shown(*info))
                     drawComponent(*info, scene, selected);
@@ -449,6 +452,7 @@ void InspectorPanel::draw(Scene& scene, const ComponentRegistry& components, con
     }
     ImGui::End();
     saveMaterial(assets);
+    drawTagsAndLayers();
 
     if (selected != entt::null) {
         EditContext context{scene, components};
@@ -521,29 +525,8 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
             ImGui::TextDisabled("No editable fields");
         else
             for (const FieldInfo& field : info.fields) {
-                if (!field.visible)
-                    continue;
-                // Own ID scope: a field may share its label with the header ("Name")
-                ImGui::PushID(field.key.c_str());
-                const FieldValue before = field.get(data);
-                const bool changed = drawField(field, data);
-                // The other selected objects follow live, so their values keep matching
-                if (changed)
-                    propagate(info, field, field.get(data));
-                if (field.asset != AssetKind::None || field.joint || field.type == FieldType::Enum ||
-                    field.type == FieldType::Entity) {
-                    // Drops and picks are complete edits as they happen
-                    if (changed)
-                        pushFieldEdit(info, field, before, field.get(data));
-                } else if (ImGui::IsItemActivated())
-                    m_editStart = before;
-                if (ImGui::IsItemDeactivated() && m_editStart) {
-                    const FieldValue after = field.get(data);
-                    if (ImGui::IsItemDeactivatedAfterEdit() && after != *m_editStart)
-                        pushFieldEdit(info, field, *m_editStart, after);
-                    m_editStart.reset();
-                }
-                ImGui::PopID();
+                if (field.visible)
+                    drawFieldRow(info, field, data);
             }
         ImGui::EndDisabled();
         if (info.id == "Animator") {
@@ -572,6 +555,237 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
         }
     }
     ImGui::PopID();
+}
+
+void InspectorPanel::drawFieldRow(const ComponentInfo& info, const FieldInfo& field, void* data)
+{
+    // Own ID scope: a field may share its label with the header ("Name")
+    ImGui::PushID(field.key.c_str());
+    const FieldValue before = field.get(data);
+    const bool changed = drawField(field, data);
+    // The other selected objects follow live, so their values keep matching
+    if (changed)
+        propagate(info, field, field.get(data));
+    if (field.asset != AssetKind::None || field.joint || field.type == FieldType::Enum ||
+        field.type == FieldType::Entity) {
+        // Drops and picks are complete edits as they happen
+        if (changed)
+            pushFieldEdit(info, field, before, field.get(data));
+    } else if (ImGui::IsItemActivated())
+        m_editStart = before;
+    if (ImGui::IsItemDeactivated() && m_editStart) {
+        const FieldValue after = field.get(data);
+        if (ImGui::IsItemDeactivatedAfterEdit() && after != *m_editStart)
+            pushFieldEdit(info, field, *m_editStart, after);
+        m_editStart.reset();
+    }
+    ImGui::PopID();
+}
+
+void InspectorPanel::setOnAll(const ComponentInfo& info, const FieldInfo& field, const FieldValue& value)
+{
+    entt::registry& registry = m_scene->registry();
+    std::vector<std::unique_ptr<EditCommand>> commands;
+    for (entt::entity e : m_targets) {
+        void* data = info.has(registry, e) ? info.get(registry, e) : nullptr;
+        if (!data)
+            continue;
+        const FieldValue before = field.get(data);
+        if (before == value)
+            continue;
+        field.set(data, value);
+        commands.push_back(setFieldCommand(*m_scene, e, info, field, before, value));
+    }
+    m_history->push(combine("Edit " + info.name, std::move(commands)));
+}
+
+// Name across the top, Tag and Layer under it. Selected objects with different values show "-";
+// picking one sets it on all of them.
+void InspectorPanel::drawHeader(const ComponentRegistry& components)
+{
+    entt::registry& registry = m_scene->registry();
+    const entt::entity active = m_targets.back();
+    const ComponentInfo* nameInfo = components.find("Name");
+    const ComponentInfo* tagInfo = components.find("Tag");
+    const ComponentInfo* layerInfo = components.find("Layer");
+    TagsAndLayers& settings = projectTagsAndLayers();
+    ImGui::PushID("##header");
+
+    if (nameInfo && !nameInfo->fields.empty() && sharedByAll(*nameInfo)) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (fieldsMatch(*nameInfo)) {
+            FieldInfo field = nameInfo->fields.front();
+            field.label = "##name";
+            drawFieldRow(*nameInfo, field, nameInfo->get(registry, active));
+        } else {
+            if (!m_mixedNameEditing)
+                m_mixedName[0] = '\0';
+            ImGui::InputTextWithHint("##mixedName", "-  (different names)", m_mixedName, sizeof(m_mixedName));
+            if (ImGui::IsItemActivated())
+                m_mixedNameEditing = true;
+            if (ImGui::IsItemDeactivated()) {
+                if (ImGui::IsItemDeactivatedAfterEdit() && m_mixedName[0])
+                    setOnAll(*nameInfo, nameInfo->fields.front(), std::string(m_mixedName));
+                m_mixedNameEditing = false;
+            }
+        }
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float labelWidth = std::max(ImGui::CalcTextSize("Layer").x, ImGui::CalcTextSize("Tag").x) +
+                             style.ItemInnerSpacing.x;
+    const float half = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x) * 0.5f;
+    const float comboWidth = std::max(half - labelWidth, 40.0f);
+
+    if (tagInfo && !tagInfo->fields.empty() && sharedByAll(*tagInfo)) {
+        const FieldInfo& field = tagInfo->fields.front();
+        const std::string current = std::get<std::string>(field.get(tagInfo->get(registry, active)));
+        const bool mixed = !fieldsMatch(*tagInfo);
+        const float x = ImGui::GetCursorPosX();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Tag");
+        ImGui::SameLine(x + labelWidth);
+        ImGui::SetNextItemWidth(comboWidth);
+        const std::string preview = mixed ? "-" : settings.hasTag(current) ? current : current + " (missing)";
+        if (ImGui::BeginCombo("##tag", preview.c_str())) {
+            const auto item = [&](const std::string& tag) {
+                if (ImGui::Selectable(tag.c_str(), !mixed && tag == current))
+                    setOnAll(*tagInfo, field, tag);
+            };
+            item(TagsAndLayers::Untagged);
+            for (const std::string& tag : settings.tags)
+                item(tag);
+            ImGui::Separator();
+            if (ImGui::Selectable("Add Tag..."))
+                m_tagsAndLayersOpen = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+    }
+
+    if (layerInfo && !layerInfo->fields.empty() && sharedByAll(*layerInfo)) {
+        const FieldInfo& field = layerInfo->fields.front();
+        const int current = std::get<int>(field.get(layerInfo->get(registry, active)));
+        const bool mixed = !fieldsMatch(*layerInfo);
+        const float x = ImGui::GetCursorPosX();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Layer");
+        ImGui::SameLine(x + labelWidth);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const std::string preview = mixed ? "-" : settings.layerLabel(current);
+        if (ImGui::BeginCombo("##layer", preview.c_str())) {
+            for (int i = 0; i < TagsAndLayers::LayerCount; ++i) {
+                // Unnamed layers are left out, unless an object is on one
+                if (settings.layers[static_cast<std::size_t>(i)].empty() && (mixed || i != current))
+                    continue;
+                const std::string label = std::to_string(i) + ": " + settings.layerLabel(i);
+                if (ImGui::Selectable(label.c_str(), !mixed && i == current))
+                    setOnAll(*layerInfo, field, i);
+            }
+            ImGui::Separator();
+            if (ImGui::Selectable("Add Layer..."))
+                m_tagsAndLayersOpen = true;
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::PopID();
+    ImGui::Separator();
+}
+
+// Project-wide; saved as soon as an edit is let go
+void InspectorPanel::drawTagsAndLayers()
+{
+    if (!m_tagsAndLayersOpen)
+        return;
+    ImGui::SetNextWindowSize(ImVec2(340.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tags & Layers", &m_tagsAndLayersOpen)) {
+        ImGui::End();
+        return;
+    }
+    TagsAndLayers& settings = projectTagsAndLayers();
+    bool save = false;
+
+    ImGui::SeparatorText("Tags");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Objects keep their tag's text: renaming or removing a tag doesn't change them.");
+    ImGui::PopStyleColor();
+    ImGui::BeginDisabled();
+    char untagged[] = "Untagged";
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::InputText("##untagged", untagged, sizeof(untagged));
+    ImGui::EndDisabled();
+    std::size_t removed = SIZE_MAX;
+    for (std::size_t i = 0; i < settings.tags.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        char buffer[128];
+        std::snprintf(buffer, sizeof(buffer), "%s", settings.tags[i].c_str());
+        ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+        if (ImGui::InputText("##tag", buffer, sizeof(buffer), ImGuiInputTextFlags_EnterReturnsTrue) ||
+            ImGui::IsItemDeactivatedAfterEdit()) {
+            const std::string name = buffer;
+            const std::string old = std::exchange(settings.tags[i], std::string());
+            const bool valid = !name.empty() && !settings.hasTag(name);
+            settings.tags[i] = valid ? name : old;
+            save |= valid;
+        }
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+        if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+            removed = i;
+        ImGui::SetItemTooltip("Remove tag");
+        ImGui::PopID();
+    }
+    if (removed < settings.tags.size()) {
+        settings.tags.erase(settings.tags.begin() + static_cast<std::ptrdiff_t>(removed));
+        save = true;
+    }
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+    const bool enter = ImGui::InputTextWithHint("##newTag", "New tag", m_newTag, sizeof(m_newTag),
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+    const bool add = ImGui::Button("+", ImVec2(ImGui::GetFrameHeight(), 0.0f)) || enter;
+    if (add && m_newTag[0] && !settings.hasTag(m_newTag)) {
+        settings.tags.emplace_back(m_newTag);
+        m_newTag[0] = '\0';
+        save = true;
+    }
+
+    ImGui::SeparatorText("Layers");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Objects store the layer's number: renaming a layer keeps them on it.");
+    ImGui::PopStyleColor();
+    if (ImGui::BeginTable("##layers", 2, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("##index", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch);
+        for (int i = 0; i < TagsAndLayers::LayerCount; ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%d", i);
+            ImGui::TableNextColumn();
+            std::string& name = settings.layers[static_cast<std::size_t>(i)];
+            char buffer[128];
+            std::snprintf(buffer, sizeof(buffer), "%s", name.c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::InputTextWithHint("##layer", "(unnamed)", buffer, sizeof(buffer),
+                                         ImGuiInputTextFlags_EnterReturnsTrue) ||
+                ImGui::IsItemDeactivatedAfterEdit()) {
+                if (name != buffer) {
+                    name = buffer;
+                    save = true;
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+
+    std::string error;
+    if (save && !saveProjectTagsAndLayers(&error))
+        m_requests.errors.push_back("Can't save Tags & Layers: " + error);
 }
 
 // Unity's 4x4 grid: left, centre, right, stretch by top, middle, bottom, stretch (y down).
@@ -656,25 +870,76 @@ void InspectorPanel::drawAnchorPresets(const ComponentInfo& info, Scene& scene, 
     ImGui::EndPopup();
 }
 
-// Lists what some selected object lacks; adding gives it to every one that lacks it
+// Lists what some selected object lacks, by category; adding gives it to every one that lacks it.
+// Typing searches every category; Enter adds the first match.
 void InspectorPanel::drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components)
 {
     ImGui::Spacing();
-    if (ImGui::Button(button, ImVec2(-1.0f, 0.0f)))
+    if (ImGui::Button(button, ImVec2(-1.0f, 0.0f))) {
+        m_addFilter[0] = '\0';
         ImGui::OpenPopup(button);
-    if (ImGui::BeginPopup(button)) {
-        bool any = false;
-        for (const auto& info : components.all()) {
-            if (info->isScript != scripts || !info->addable || sharedByAll(*info))
-                continue;
-            any = true;
-            if (ImGui::MenuItem(info->name.c_str()))
-                m_pendingAdd = info.get();
-        }
-        if (!any)
-            ImGui::TextDisabled("Nothing to add");
-        ImGui::EndPopup();
     }
+    if (!ImGui::BeginPopup(button))
+        return;
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(260.0f);
+    const bool enter = ImGui::InputTextWithHint("##search", "Search", m_addFilter, sizeof(m_addFilter),
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+
+    std::vector<const ComponentInfo*> candidates;
+    for (const auto& info : components.all()) {
+        if (info->isScript == scripts && info->addable && !info->header && !sharedByAll(*info))
+            candidates.push_back(info.get());
+    }
+    const auto pick = [&](const ComponentInfo* info) {
+        m_pendingAdd = info;
+        ImGui::CloseCurrentPopup();
+    };
+
+    if (m_addFilter[0]) {
+        const ComponentInfo* first = nullptr;
+        for (const ComponentInfo* info : candidates) {
+            if (!containsNoCase(info->name, m_addFilter) && !containsNoCase(info->category, m_addFilter))
+                continue;
+            if (!first)
+                first = info;
+            if (ImGui::MenuItem(info->name.c_str(), info->category.empty() ? nullptr : info->category.c_str()))
+                pick(info);
+        }
+        if (enter && first)
+            pick(first);
+        if (!first)
+            ImGui::TextDisabled("No match");
+    } else {
+        // Categories in the order they were first registered in, then the uncategorized ones
+        std::vector<std::string> categories;
+        bool uncategorized = false;
+        for (const ComponentInfo* info : candidates) {
+            if (info->category.empty())
+                uncategorized = true;
+            else if (std::find(categories.begin(), categories.end(), info->category) == categories.end())
+                categories.push_back(info->category);
+        }
+        for (const std::string& category : categories) {
+            if (!ImGui::BeginMenu(category.c_str()))
+                continue;
+            for (const ComponentInfo* info : candidates) {
+                if (info->category == category && ImGui::MenuItem(info->name.c_str()))
+                    pick(info);
+            }
+            ImGui::EndMenu();
+        }
+        if (!categories.empty() && uncategorized)
+            ImGui::Separator();
+        for (const ComponentInfo* info : candidates) {
+            if (info->category.empty() && ImGui::MenuItem(info->name.c_str()))
+                pick(info);
+        }
+        if (candidates.empty())
+            ImGui::TextDisabled("Nothing to add");
+    }
+    ImGui::EndPopup();
 }
 
 // Thumbnail or a plain frame, size x size
@@ -795,10 +1060,26 @@ void InspectorPanel::drawMaterial(const std::string& ref, AssetCache& assets, Th
     bool changed = false;
 
     ImGui::PushItemWidth(-110.0f);
-    ImGui::TextDisabled("Shader: Lit");
+    ImGui::TextDisabled("Shader: Lit (GGX)");
     ImGui::SeparatorText("Surface");
+    int surface = static_cast<int>(m.surface);
+    if (ImGui::Combo("Surface Type", &surface, "Opaque\0Transparent\0")) {
+        m.surface = static_cast<SurfaceType>(surface);
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Transparent: blended by base color alpha times the base map's alpha,\n"
+                          "drawn after opaque objects, sorted per object. Doesn't cast shadows.");
+    const bool transparent = m.surface == SurfaceType::Transparent;
+    if (transparent) {
+        changed |= ImGui::Checkbox("Preserve Specular", &m.preserveSpecular);
+        ImGui::SetItemTooltip("On: alpha fades only the diffuse part; reflections stay (glass, water).\n"
+                              "Off: alpha fades everything (fading an object out).");
+    }
     changed |= assetSlot("Base Map", AssetKind::Texture, m.baseMap);
-    changed |= ImGui::ColorEdit3("Base Color", &m.baseColor.x);
+    if (transparent)
+        changed |= ImGui::ColorEdit4("Base Color", &m.baseColor.x, ImGuiColorEditFlags_AlphaBar);
+    else
+        changed |= ImGui::ColorEdit3("Base Color", &m.baseColor.x);
     changed |= ImGui::SliderFloat("Metallic", &m.metallic, 0.0f, 1.0f);
     changed |= ImGui::SliderFloat("Smoothness", &m.smoothness, 0.0f, 1.0f);
     changed |= ImGui::DragFloat2("Tiling", &m.tiling.x, 0.01f);

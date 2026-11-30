@@ -33,8 +33,10 @@ Rigidbodies, hit by queries, and they still follow their Transform when somethin
 it. Moving a static collider every frame works, but nothing riding on it is carried along;
 give it a kinematic Rigidbody for that.
 
-`Layer` (`index`, 0-31) puts an object on a layer for query masks and the layer collision
-matrix. Without one it's on layer 0.
+Every object has a `Layer` (`index`, 0-31, default 0 "Default"), picked next to its name in
+the inspector, for query masks and the layer collision matrix. Layer names are the
+project's (**Edit > Tags & Layers...**); `projectTagsAndLayers().layerIndex("Enemies")`
+looks one up, `GameObject::setLayer` moves an object.
 
 ## Rigidbody
 

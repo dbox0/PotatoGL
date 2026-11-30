@@ -34,9 +34,11 @@ using SkinId = std::uint32_t;
 inline constexpr SkinId InvalidSkin = UINT32_MAX;
 
 // Every mesh lives in one GeometryBuffer and every texture in one TextureArray,
-// so the whole scene is a single glMultiDrawElementsIndirect call with one
+// so the whole opaque scene is a single glMultiDrawElementsIndirect call with one
 // instanced command per submesh. Skinned meshes are a second one: beginFrame() skins them
 // all in one compute dispatch, and every pass draws the result.
+// Submeshes with a transparent material are a separate bucket: drawn one by one after the
+// opaque scene, back to front, blended, without writing depth or casting shadows.
 class Renderer
 {
 public:
@@ -63,6 +65,8 @@ public:
         std::size_t lights;
         std::size_t clusterRefs;  // light references across all clusters, last view rendered
         std::size_t skins;
+        std::size_t transparent;         // transparent submesh draws submitted
+        std::size_t visibleTransparent;  // of them, in the last view rendered
         GLsizeiptr skinnedVertices;    // output vertices allocated to skins
         GLsizeiptr skinnedThisFrame;   // vertices the last beginFrame skinned
     };
@@ -144,6 +148,16 @@ private:
         GLuint flags;    // 1 = highlighted, 2 = skinned
     };
     static_assert(sizeof(CullItem) == 32);
+
+    // One submesh of an instance with a transparent material
+    struct TransparentDraw
+    {
+        MeshRange range;
+        WorldBox box;
+        DrawData draw;
+        GLuint slot = 0;  // in m_draws, after the static and skinned slots; set by uploadDraws
+        bool skinned = false;
+    };
 
     struct SkinnedSubmesh
     {
@@ -250,6 +264,8 @@ private:
     std::vector<MeshRange> m_skinnedRanges;
     std::vector<DrawData> m_skinnedDraws;
     std::vector<WorldBox> m_skinnedBoxes;
+    std::vector<TransparentDraw> m_transparent;
+    std::vector<std::uint32_t> m_transparentOrder;  // indices into m_transparent: in view, back to front
     bool m_drawsDirty = false;
     GLsizeiptr m_highlightCount = 0;
     // cull() fills the indirect buffers for one view; static instances reach their DrawData
@@ -266,6 +282,7 @@ private:
     GLsizeiptr m_culledInstances = 0;
     GLsizeiptr m_statVisible = 0;
     GLsizei m_statDraws = 0;
+    std::size_t m_statTransparent = 0;
     // Swapped in by renderPreview so it doesn't disturb the scene's instances and lights
     std::vector<std::uint32_t> m_previewSubmesh;
     std::vector<DrawData> m_previewDraws;
@@ -273,6 +290,7 @@ private:
     std::vector<WorldBox> m_previewSkinnedBoxes;
     std::vector<MeshRange> m_previewSkinnedRanges;
     std::vector<DrawData> m_previewSkinnedDraws;
+    std::vector<TransparentDraw> m_previewTransparent;
     std::vector<LightData> m_previewLights;
 
     struct SpriteVertex
@@ -300,6 +318,9 @@ private:
     bool m_mipsDirty = true;
 
     GLint m_viewProjLocation = -1;
+    GLint m_drawLocation = -1;  // uDraw of the lit, pick and mask programs
+    GLint m_pickDrawLocation = -1;
+    GLint m_maskDrawLocation = -1;
     GLint m_eyeLocation = -1;
     GLint m_viewDepthLocation = -1;
     GLint m_clusterTileLocation = -1;
@@ -344,6 +365,17 @@ private:
     void renderShadowMap(const ViewMatrices& view);
     void prepare();
     void drawScene(bool highlightedOnly) const;
+    bool transparent(MaterialId material) const
+    {
+        return material < m_materials.size() && (m_materials[material].flags & MaterialTransparent) != 0;
+    }
+    // Adds one submesh draw to the opaque or the transparent bucket, by draw.material
+    void addSubmeshDraw(std::uint32_t submesh, const DrawData& draw, const WorldBox& box);
+    // m_transparentOrder = the transparent draws in viewProj's frustum, farthest first
+    void orderTransparent(const glm::mat4& viewProj);
+    // m_transparentOrder one draw call each, with the bound program's uDraw at drawLocation.
+    // bothFaces: back faces first, then front faces, so a closed object blends in order.
+    void drawTransparent(GLint drawLocation, bool highlightedOnly, bool bothFaces) const;
     // sortDepth: back to front by it (view-space depth = dot(xyz, pos) + w) within each sortOrder
     void buildSprites(const glm::vec4* sortDepth);
     void drawSprites() const;

@@ -120,6 +120,8 @@ struct ComponentInfo
     bool isScript = false;
     bool addable = true;
     bool removable = true;
+    bool header = false;   // the inspector shows it in its header (name, tag, layer), not as a component
+    std::string category;  // Add Component submenu, e.g. "Physics"; empty: listed at the top level
     bool (*has)(entt::registry&, entt::entity) = nullptr;
     void* (*get)(entt::registry&, entt::entity) = nullptr;  // nullptr result for tags
     void (*add)(entt::registry&, entt::entity) = nullptr;
@@ -215,6 +217,18 @@ struct ComponentInfo
     {
         addable = false;
         removable = false;
+        return *this;
+    }
+
+    ComponentInfo& inHeader()
+    {
+        header = true;
+        return *this;
+    }
+
+    ComponentInfo& inCategory(std::string menu)
+    {
+        category = std::move(menu);
         return *this;
     }
 };

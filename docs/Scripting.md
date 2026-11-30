@@ -176,6 +176,8 @@ bullet.transform().setPos(ctx.transform().getPos());
 | `transform()` | Its local `Transform` |
 | `name()`, `setName(name)` | Its name in the Hierarchy |
 | `activeSelf()`, `setActive(bool)` | Inactive objects' scripts and gameplay systems don't run |
+| `tag()`, `compareTag(tag)`, `setTag(tag)` | Its tag, `"Untagged"` by default |
+| `layer()`, `setLayer(index)` | Its layer, 0-31, 0 = Default |
 | `destroy()` | Destroys it and its children at the end of the gameplay step |
 | `parent()` | Its parent; empty for a top-level object |
 | `children()` | Its direct children |

@@ -16,6 +16,8 @@ layout(std430, binding = 0) readonly buffer Draws {
 };
 
 uniform mat4 uViewProj;
+// >= 0: the DrawData slot, for single draws (transparent objects) that bypass aDrawId
+uniform int uDraw = -1;
 
 // The mask pass depth-tests against the scene pass with another program
 invariant gl_Position;
@@ -27,7 +29,7 @@ flat out uint vMaterial;
 flat out uvec2 vEntity;  // entityId, highlight
 
 void main() {
-    DrawData draw = draws[aDrawId];
+    DrawData draw = draws[uDraw >= 0 ? uint(uDraw) : aDrawId];
     mat4x3 model = transpose(mat3x4(draw.rows[0], draw.rows[1], draw.rows[2]));
 
     // Cofactor matrix = inverse-transpose up to scale; correct under non-uniform scale

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 
@@ -121,6 +122,9 @@ void Renderer::onShadersLoaded()
     m_shader.use();
     m_shader.setInt("uTextures", 0);
     m_viewProjLocation = m_shader.uniformLocation("uViewProj");
+    m_drawLocation = m_shader.uniformLocation("uDraw");
+    m_pickDrawLocation = m_pickShader.uniformLocation("uDraw");
+    m_maskDrawLocation = m_maskShader.uniformLocation("uDraw");
     m_eyeLocation = m_shader.uniformLocation("uEye");
     m_viewDepthLocation = m_shader.uniformLocation("uViewDepth");
     m_clusterTileLocation = m_shader.uniformLocation("uClusterTile");
@@ -185,6 +189,7 @@ ModelId Renderer::addModel(const ModelData& model)
         material.emission = data.emission;
         material.metallic = data.metallic;
         material.smoothness = data.smoothness;
+        material.transparent = data.transparent;
         if (data.texture >= 0 && static_cast<std::size_t>(data.texture) < layers.size())
             material.textureLayer = layers[static_cast<std::size_t>(data.texture)];
         materials.push_back(addMaterial(material));
@@ -359,15 +364,18 @@ void Renderer::addSkinnedInstance(SkinId id, const glm::mat4& transform, std::ui
         if (m_submeshes[submesh].bindPose)
             continue;
         draw.material = overridden ? material : m_submeshes[submesh].material;
-        m_instanceSubmesh.push_back(submesh);
-        m_instanceDraws.push_back(draw);
-        m_instanceBoxes.push_back(staticBox);
+        addSubmeshDraw(submesh, draw, staticBox);
     }
     for (std::uint32_t i = 0; i < entry.skinnedCount; ++i) {
         const SkinnedSubmesh& submesh = m_skinnedSubmeshes[entry.firstSkinned + i];
         draw.material = overridden ? material : submesh.material;
-        m_skinnedRanges.push_back({submesh.firstIndex, submesh.indexCount,
-                                   static_cast<GLint>(skin->output + submesh.vertexOffset)});
+        const MeshRange range{submesh.firstIndex, submesh.indexCount,
+                              static_cast<GLint>(skin->output + submesh.vertexOffset)};
+        if (transparent(draw.material)) {
+            m_transparent.push_back({range, skinnedBox, draw, 0, true});
+            continue;
+        }
+        m_skinnedRanges.push_back(range);
         m_skinnedDraws.push_back(draw);
         m_skinnedBoxes.push_back(skinnedBox);
     }
@@ -446,11 +454,81 @@ void Renderer::addInstance(ModelId model, const glm::mat4& transform, std::uint3
     for (std::uint32_t i = 0; i < entry.submeshCount; ++i) {
         const std::uint32_t submesh = entry.firstSubmesh + i;
         draw.material = overridden ? material : m_submeshes[submesh].material;
-        m_instanceSubmesh.push_back(submesh);
-        m_instanceDraws.push_back(draw);
-        m_instanceBoxes.push_back(box);
+        addSubmeshDraw(submesh, draw, box);
     }
     m_drawsDirty = true;
+}
+
+void Renderer::addSubmeshDraw(std::uint32_t submesh, const DrawData& draw, const WorldBox& box)
+{
+    if (transparent(draw.material)) {
+        m_transparent.push_back({m_submeshes[submesh].range, box, draw, 0, false});
+        return;
+    }
+    m_instanceSubmesh.push_back(submesh);
+    m_instanceDraws.push_back(draw);
+    m_instanceBoxes.push_back(box);
+}
+
+void Renderer::orderTransparent(const glm::mat4& viewProj)
+{
+    m_transparentOrder.clear();
+    if (m_transparent.empty())
+        return;
+    const glm::mat4 t = glm::transpose(viewProj);
+    const glm::vec4 planes[6] = {t[3] + t[0], t[3] - t[0], t[3] + t[1], t[3] - t[1], t[3] - t[2], t[3] + t[2]};
+    const int planeCount = m_culling == Culling::Off ? 0 : 6;
+    for (std::uint32_t i = 0; i < m_transparent.size(); ++i) {
+        const WorldBox& box = m_transparent[i].box;
+        bool visible = true;
+        for (int p = 0; p < planeCount && visible; ++p) {
+            const glm::vec3 n(planes[p]);
+            visible = glm::dot(n, box.center) + planes[p].w + glm::dot(glm::abs(n), box.extent) >= 0.0f;
+        }
+        if (visible)
+            m_transparentOrder.push_back(i);
+    }
+    // Clip-space z before the divide grows with view depth under both projections
+    const glm::vec4 z = t[2];
+    std::stable_sort(m_transparentOrder.begin(), m_transparentOrder.end(), [&](std::uint32_t a, std::uint32_t b) {
+        return glm::dot(glm::vec3(z), m_transparent[a].box.center) > glm::dot(glm::vec3(z), m_transparent[b].box.center);
+    });
+}
+
+void Renderer::drawTransparent(GLint drawLocation, bool highlightedOnly, bool bothFaces) const
+{
+    if (m_transparentOrder.empty())
+        return;
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_drawSsbo);
+    if (bothFaces)
+        glEnable(GL_CULL_FACE);
+    int bound = -1;  // 0 = static geometry, 1 = skinned
+    for (const std::uint32_t index : m_transparentOrder) {
+        const TransparentDraw& t = m_transparent[index];
+        if (highlightedOnly && !t.draw.highlight)
+            continue;
+        if (bound != (t.skinned ? 1 : 0)) {
+            bound = t.skinned ? 1 : 0;
+            if (t.skinned)
+                m_skinned.bind();
+            else
+                m_geometry.bind();
+        }
+        glUniform1i(drawLocation, static_cast<GLint>(t.slot));
+        const auto* indices = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(t.range.firstIndex) * sizeof(GLuint));
+        for (int face = bothFaces ? 0 : 1; face < 2; ++face) {
+            if (bothFaces)
+                glCullFace(face == 0 ? GL_FRONT : GL_BACK);
+            glDrawElementsBaseVertex(GL_TRIANGLES, static_cast<GLsizei>(t.range.indexCount), GL_UNSIGNED_INT, indices,
+                                     t.range.baseVertex);
+        }
+    }
+    if (bothFaces) {
+        glDisable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+    }
+    glUniform1i(drawLocation, -1);
+    glBindVertexArray(0);
 }
 
 void Renderer::clearInstances()
@@ -461,6 +539,7 @@ void Renderer::clearInstances()
     m_skinnedRanges.clear();
     m_skinnedDraws.clear();
     m_skinnedBoxes.clear();
+    m_transparent.clear();
     m_sprites.clear();
     m_drawsDirty = true;
 }
@@ -686,6 +765,12 @@ void Renderer::uploadDraws()
     for (const DrawData& draw : m_skinnedDraws)
         m_highlightCount += draw.highlight ? 1 : 0;
     m_draws.insert(m_draws.end(), m_skinnedDraws.begin(), m_skinnedDraws.end());
+    // Transparent slots come last; culling never sees them, the transparent pass draws them by slot
+    for (TransparentDraw& t : m_transparent) {
+        t.slot = static_cast<GLuint>(m_draws.size());
+        m_draws.push_back(t.draw);
+        m_highlightCount += t.draw.highlight ? 1 : 0;
+    }
 
     m_cullItems.clear();
     GLuint command = 0;
@@ -962,6 +1047,20 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glDepthMask(GL_TRUE);
     }
 
+    orderTransparent(viewProj);
+    m_statTransparent = m_transparentOrder.size();
+    if (!m_transparentOrder.empty()) {
+        GpuScope scope(m_profiler, "Transparent");
+        // The lit pass left the program, its uniforms, buffers and textures bound
+        m_shader.use();
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        drawTransparent(m_drawLocation, false, true);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+
     if (!m_sprites.empty()) {
         GpuScope scope(m_profiler, "Sprites");
         buildSprites(&viewDepth);
@@ -1025,10 +1124,13 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skinnedBoxes.swap(m_previewSkinnedBoxes);
     const GLsizeiptr statVisible = m_statVisible;
     const GLsizei statDraws = m_statDraws;
+    const std::size_t statTransparent = m_statTransparent;
     m_previewSkinnedRanges.clear();
     m_previewSkinnedDraws.clear();
     m_skinnedRanges.swap(m_previewSkinnedRanges);
     m_skinnedDraws.swap(m_previewSkinnedDraws);
+    m_previewTransparent.clear();
+    m_transparent.swap(m_previewTransparent);
     m_lights.swap(m_previewLights);
     m_previewSprites.clear();
     m_sprites.swap(m_previewSprites);
@@ -1070,8 +1172,10 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_skinnedBoxes.swap(m_previewSkinnedBoxes);
     m_statVisible = statVisible;
     m_statDraws = statDraws;
+    m_statTransparent = statTransparent;
     m_skinnedRanges.swap(m_previewSkinnedRanges);
     m_skinnedDraws.swap(m_previewSkinnedDraws);
+    m_transparent.swap(m_previewTransparent);
     m_lights.swap(m_previewLights);
     m_sprites.swap(m_previewSprites);
     m_sunDirection = sunDirection;
@@ -1097,6 +1201,9 @@ void Renderer::renderIds(const glm::mat4& viewProj, const PickBuffer& target)
     m_pickShader.use();
     Shader::setMat4(m_pickViewProjLocation, viewProj);
     drawScene(false);
+    // Picked like opaque ones: they write the pick buffer's depth, the nearest surface wins
+    orderTransparent(viewProj);
+    drawTransparent(m_pickDrawLocation, false, false);
     if (!m_sprites.empty()) {
         buildSprites(nullptr);
         m_spritePickShader.use();
@@ -1126,6 +1233,8 @@ void Renderer::renderMask(const glm::mat4& viewProj, const RenderTarget& target,
     m_maskShader.use();
     Shader::setMat4(m_maskViewProjLocation, viewProj);
     drawScene(true);
+    orderTransparent(viewProj);
+    drawTransparent(m_maskDrawLocation, true, false);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1231,6 +1340,8 @@ Renderer::Stats Renderer::stats() const
     s.lights = m_lights.size();
     s.clusterRefs = m_clusters.indices().size();
     s.skins = m_skins.size() - m_freeSkins.size();
+    s.transparent = m_transparent.size();
+    s.visibleTransparent = m_statTransparent;
     s.skinnedVertices = m_skinned.outputVertexCount();
     s.skinnedThisFrame = m_skinnedVerticesLastFrame;
     return s;

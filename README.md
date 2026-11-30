@@ -6,7 +6,9 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
 - SDL3 window, input and GL context; glad loader; glm math
 - Entities and components via EnTT, with a parent/child scene graph
 - One shared vertex/index buffer, one texture array and a per-draw SSBO: the whole
-  scene is a single `glMultiDrawElementsIndirect` call
+  opaque scene is a single `glMultiDrawElementsIndirect` call
+- Lit materials (`.mat`): metallic workflow with GGX specular, Opaque or Transparent
+  surfaces (see [Materials](#materials))
 - glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image
 - Gameplay as C++ systems, plus Unity-style scripts stored as components
   (see [docs/Scripting.md](docs/Scripting.md))
@@ -203,8 +205,10 @@ cleanup of `Dead` entities), then `onLateUpdate`.
 ## Scene
 
 `Scene` owns the `entt::registry` and the hierarchy. Every object made with
-`createGameObject` has `Name`, `Transform` (local), `WorldTransform` and `Relationship`
-(an intrusive child list). `updateWorldTransforms()` walks the tree each frame; the
+`createGameObject` has `Name`, `Tag`, `Layer`, `Transform` (local), `WorldTransform` and
+`Relationship` (an intrusive child list). Tag and Layer are set next to the name in the
+inspector; their names are the project's, in `assets/ProjectSettings/TagsAndLayers.json`
+(**Edit > Tags & Layers...**). `updateWorldTransforms()` walks the tree each frame; the
 renderer only reads `WorldTransform`.
 
 ```cpp
@@ -217,6 +221,28 @@ scene.destroyRecursive(duck);
 
 Models are added once with `renderer.addModel(*loadModel(resourcePath("assets/x.glb")))`
 and referenced by `ModelId` from `MeshRenderer`.
+
+## Materials
+
+A `.mat` is the Lit shader's inputs: base color and map, metallic, smoothness, tiling,
+offset and emission. Lighting is Lambert diffuse plus GGX specular (height-correlated
+Smith visibility, Schlick Fresnel), with an analytic environment BRDF for the hemisphere
+ambient and specular anti-aliasing from the normal's screen-space variance.
+Roughness = 1 - smoothness, squared for GGX.
+
+**Surface Type** puts each submesh in one of two buckets:
+
+- **Opaque**: the indirect multi-draw; writes depth, casts shadows.
+- **Transparent**: drawn after the opaque scene, one draw call per submesh, sorted back to
+  front by bounding box center, blended with premultiplied alpha
+  (`GL_ONE, GL_ONE_MINUS_SRC_ALPHA`). Alpha is base color alpha times the map's. Each one is
+  drawn twice, back faces then front faces, so a closed mesh blends in order. It doesn't
+  write depth or cast shadows. **Preserve Specular** (default on) lets alpha fade only the
+  diffuse part, for glass and water; off, alpha fades everything.
+
+Sorting is per object, not per triangle: intersecting transparent objects can sort
+wrong. Sprites are blended after transparent meshes. glTF materials with
+`alphaMode: BLEND` import as transparent.
 
 ## Gameplay
 

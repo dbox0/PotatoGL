@@ -84,7 +84,7 @@ static void queries()
     w.r().emplace<SphereCollider>(trig).isTrigger = true;
     entt::entity far = w.object("Far", {0, 0, -10});
     w.r().emplace<CapsuleCollider>(far);
-    w.r().emplace<Layer>(far).index = 3;
+    w.r().get<Layer>(far).index = 3;
     w.frame();
 
     RaycastHit hit;
@@ -251,11 +251,11 @@ static void triggersAndLayers()
     // Layer matrix: ball on layer 1 ignores floor on layer 2
     World v;
     entt::entity f = floorBox(v);
-    v.r().emplace<Layer>(f).index = 2;
+    v.r().get<Layer>(f).index = 2;
     entt::entity b = v.object("Ball", {0, 2, 0});
     v.r().emplace<SphereCollider>(b);
     v.r().emplace<Rigidbody>(b);
-    v.r().emplace<Layer>(b).index = 1;
+    v.r().get<Layer>(b).index = 1;
     v.physics->setLayerCollision(1, 2, false);
     CHECK(!v.physics->layersCollide(2, 1), "symmetric");
     v.frame();

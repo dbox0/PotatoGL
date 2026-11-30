@@ -136,6 +136,8 @@ entt::entity Scene::createGameObject(std::string name, entt::entity parent, std:
     m_registry.emplace<Uuid>(e, uuid);
     m_byUuid[uuid] = e;
     m_registry.emplace<Name>(e, std::move(name));
+    m_registry.emplace<Tag>(e);
+    m_registry.emplace<Layer>(e);
     m_registry.emplace<Transform>(e);
     m_registry.emplace<WorldTransform>(e);
     m_registry.emplace<Relationship>(e);

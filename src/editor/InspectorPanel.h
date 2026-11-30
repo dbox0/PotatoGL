@@ -56,6 +56,11 @@ private:
     std::vector<std::string> m_jointNames;
 
     char m_pickerFilter[128] = {};
+    char m_addFilter[128] = {};
+    char m_mixedName[256] = {};  // the header's name box while objects with different names are selected
+    bool m_mixedNameEditing = false;
+    bool m_tagsAndLayersOpen = false;
+    char m_newTag[128] = {};
     std::vector<std::string> m_pickerItems;
     std::string m_unsavedMaterial;  // edited, saved once no widget is active
     std::string m_textRef;          // file whose text preview is cached
@@ -71,6 +76,12 @@ private:
     void pushFieldEdit(const ComponentInfo& info, const FieldInfo& field, const FieldValue& before,
                        const FieldValue& after);
     bool entitySlot(const char* label, entt::entity& value);
+    // One field of the active object's component, with undo; the other targets follow
+    void drawFieldRow(const ComponentInfo& info, const FieldInfo& field, void* data);
+    // Sets value on every target, each with its own undo value
+    void setOnAll(const ComponentInfo& info, const FieldInfo& field, const FieldValue& value);
+    void drawHeader(const ComponentRegistry& components);
+    void drawTagsAndLayers();
     void drawComponent(const ComponentInfo& info, Scene& scene, entt::entity e);
     void drawAnchorPresets(const ComponentInfo& info, Scene& scene, entt::entity e);
     void drawAddMenu(const char* button, bool scripts, const ComponentRegistry& components);
@@ -88,4 +99,5 @@ public:
     void draw(Scene& scene, const ComponentRegistry& components, const std::vector<entt::entity>& selection,
               EditHistory& history, AssetCache& assets, ThumbnailCache& thumbnails, const std::string& asset);
     Requests takeRequests();
+    void openTagsAndLayers() { m_tagsAndLayersOpen = true; }
 };

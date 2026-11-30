@@ -6,12 +6,14 @@
 void registerUiComponents(ComponentRegistry& components)
 {
     components.add<Canvas>("Canvas")
+        .inCategory("UI")
         .field<&Canvas::referenceResolution>("referenceResolution", 1.0f)
         .field<&Canvas::scaleMode>("scaleMode").options({"ConstantPixelSize", "ScaleWithScreenSize"})
         .field<&Canvas::matchWidthOrHeight>("matchWidthOrHeight", 0.01f)
         .field<&Canvas::sortOrder>("sortOrder");
 
     components.add<RectTransform>("RectTransform")
+        .inCategory("UI")
         .field<&RectTransform::anchorMin>("anchorMin", 0.01f)
         .field<&RectTransform::anchorMax>("anchorMax", 0.01f)
         .field<&RectTransform::pivot>("pivot", 0.01f)
@@ -21,6 +23,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&RectTransform::scale>("scale", 0.01f);
 
     components.add<UIImage>("UIImage")
+        .inCategory("UI")
         .label("UI Image")
         .property(
             "sprite", "Sprite", FieldType::String,
@@ -39,6 +42,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&UIImage::preserveAspect>("preserveAspect");
 
     components.add<UIText>("UIText")
+        .inCategory("UI")
         .label("UI Text")
         .field<&UIText::text>("text").multiline()
         .field<&UIText::font>("font").asset(AssetKind::Font)
@@ -51,6 +55,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&UIText::lineSpacing>("lineSpacing", 0.01f);
 
     components.add<UIButton>("UIButton")
+        .inCategory("UI")
         .label("UI Button")
         .field<&UIButton::interactable>("interactable")
         .field<&UIButton::target>("target")
@@ -62,6 +67,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&UIButton::onClick>("onClick");
 
     components.add<UISlider>("UISlider")
+        .inCategory("UI")
         .label("UI Slider")
         .field<&UISlider::interactable>("interactable")
         .field<&UISlider::min>("min", 0.01f)
@@ -74,6 +80,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&UISlider::onChanged>("onChanged");
 
     components.add<UIBar>("UIBar")
+        .inCategory("UI")
         .label("UI Bar")
         .field<&UIBar::fill>("fill")
         .field<&UIBar::label>("label")
@@ -94,6 +101,7 @@ void registerUiComponents(ComponentRegistry& components)
         .field<&UIBar::gradient>("gradient");
 
     components.add<UIShape>("UIShape")
+        .inCategory("UI")
         .label("UI Shape")
         .field<&UIShape::shape>("shape").options({"Rect", "RoundedRect", "Circle", "Line"})
         .field<&UIShape::color>("color", 0.01f).color()

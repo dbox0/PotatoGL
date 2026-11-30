@@ -66,6 +66,8 @@ void DebugPanel::draw(const OverlayContext& context)
             else
                 ImGui::Text("%zu models, %lld instances, %lld draws (culled on GPU)", s.models,
                             static_cast<long long>(s.instances), static_cast<long long>(s.draws));
+            if (s.transparent > 0)
+                ImGui::Text("%zu transparent draws, %zu visible", s.transparent, s.visibleTransparent);
             usageRow("Vertices", s.vertices, s.vertexCapacity);
             usageRow("Indices", s.indices, s.indexCapacity);
             usageRow("Draws", s.draws, s.drawCapacity);
