@@ -4,6 +4,7 @@
 #include "engine/scene/Components.h"
 #include "engine/scene/Scene.h"
 #include "engine/script/ScriptContext.h"
+#include "engine/script/ScriptRegistry.h"
 
 #include <entt/entt.hpp>
 
@@ -83,6 +84,8 @@ private:
     {
         Scene* scene = nullptr;
         int order = 0;
+        entt::id_type type = 0;  // entt::type_hash of the script, its storage's id
+        std::string id;          // its ComponentInfo id
         HookFn update = nullptr;
         HookFn fixedUpdate = nullptr;
         HookFn lateUpdate = nullptr;
@@ -124,6 +127,8 @@ private:
     {
         // A recreated entity can reuse the id; it must not start twice
         std::erase(entry.pendingStart, e);
+        if (Scheduler* scheduler = registry.ctx().find<Scheduler>())
+            scheduler->onScriptRemoved(e, entt::type_hash<T>::value());
         if (EventListeners* listeners = registry.try_get<EventListeners>(e))
             listeners->removeScript(entt::type_hash<T>::value());
     }
@@ -142,8 +147,20 @@ public:
     template<typename T>
     ComponentInfo& add(std::string name, int order = scriptOrder<T>());
 
-    // Adds every REGISTER_SCRIPT type, sorted by name so the editor lists them stably
-    void registerAll();
+    // Adds every REGISTER_SCRIPT type, plus more (a script library's, see ScriptModule),
+    // sorted by name so the editor lists them stably
+    void registerAll(const std::vector<ScriptRegistration>& more = {});
+
+    // Forgets every script type: disconnects their hooks and drops their reflection entries.
+    // Leaves the components in the registry; see ScriptHotReload, which discards them.
+    void clear();
+    struct ScriptType
+    {
+        entt::id_type type;  // entt::type_hash, the id of its storage
+        std::string id;      // its ComponentInfo id
+    };
+    // Every script type, in run order
+    std::vector<ScriptType> types() const;
 
     void update(float dt)      { run(&Entry::update, dt); }
     void fixedUpdate(float dt) { run(&Entry::fixedUpdate, dt); }
@@ -161,6 +178,8 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
     auto entry = std::make_unique<Entry>();
     entry->scene = &m_scene;
     entry->order = order;
+    entry->type = entt::type_hash<T>::value();
+    entry->id = name;
     entry->anyPendingStart = &m_anyPendingStart;
 
     if constexpr (HasOnUpdate<T>) {

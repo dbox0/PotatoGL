@@ -1,5 +1,7 @@
 #include "Font.h"
 
+#include "engine/core/Paths.h"
+
 #include <stb_truetype.h>
 
 #include <algorithm>
@@ -19,11 +21,11 @@ Font::~Font()
 
 std::unique_ptr<Font> Font::load(const std::string& file)
 {
-    std::ifstream in(file, std::ios::binary);
-    if (!in)
+    std::string bytes;
+    if (!readFile(file, bytes))
         return nullptr;
     std::unique_ptr<Font> font(new Font());
-    font->m_data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    font->m_data.assign(bytes.begin(), bytes.end());
     const unsigned char* data = font->m_data.data();
     const int offset = stbtt_GetFontOffsetForIndex(data, 0);
     if (offset < 0 || !stbtt_InitFont(font->m_info.get(), data, offset))

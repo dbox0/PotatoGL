@@ -1,5 +1,7 @@
 #include "SceneSerializer.h"
 
+#include "engine/core/Paths.h"
+
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Scene.h"
 
@@ -505,15 +507,13 @@ bool saveSceneFile(Scene& scene, const ComponentRegistry& components, const std:
 
 bool loadSceneFile(Scene& scene, const ComponentRegistry& components, const std::string& path, std::string* error)
 {
-    std::ifstream file(path);
-    if (!file) {
+    std::string text;
+    if (!readFile(path, text)) {
         if (error)
             *error = "can't open " + path;
         return false;
     }
-    std::stringstream ss;
-    ss << file.rdbuf();
-    if (!loadScene(scene, components, ss.str(), error))
+    if (!loadScene(scene, components, text, error))
         return false;
     scene.setPath(path);
     return true;

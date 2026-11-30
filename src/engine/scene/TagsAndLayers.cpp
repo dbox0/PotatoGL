@@ -27,7 +27,7 @@ int TagsAndLayers::layerIndex(std::string_view name) const
 
 bool TagsAndLayers::hasTag(std::string_view tag) const
 {
-    return tag == Untagged || std::find(tags.begin(), tags.end(), tag) != tags.end();
+    return tag == Untagged || tag == EditorOnly || std::find(tags.begin(), tags.end(), tag) != tags.end();
 }
 
 std::string TagsAndLayers::layerLabel(int index) const
@@ -93,13 +93,11 @@ std::optional<TagsAndLayers> loadTagsAndLayers(std::string_view text, std::strin
 TagsAndLayers& projectTagsAndLayers()
 {
     static TagsAndLayers settings = [] {
-        std::ifstream file(resourcePath(TagsAndLayers::File));
-        if (!file)
+        std::string text;
+        if (!readFile(resourcePath(TagsAndLayers::File), text))
             return TagsAndLayers{};
-        std::stringstream ss;
-        ss << file.rdbuf();
         std::string error;
-        if (std::optional<TagsAndLayers> loaded = loadTagsAndLayers(ss.str(), &error))
+        if (std::optional<TagsAndLayers> loaded = loadTagsAndLayers(text, &error))
             return std::move(*loaded);
         std::fprintf(stderr, "Can't read %s: %s\n", TagsAndLayers::File, error.c_str());
         return TagsAndLayers{};

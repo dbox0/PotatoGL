@@ -160,12 +160,11 @@ std::shared_ptr<const ClipData> AssetCache::clip(const std::string& ref)
         if (const auto it = m_animFiles.find(ref); it != m_animFiles.end())
             return it->second;
         std::shared_ptr<const ClipData> loaded;
-        std::ifstream file(resourcePath(ref), std::ios::binary);
-        std::stringstream text;
-        text << file.rdbuf();
+        std::string text;
+        const bool read = readFile(resourcePath(ref), text);
         ClipData baked;
         std::string error;
-        if (file && loadAnimText(text.str(), nullptr, &baked, std::filesystem::path(ref).stem().string(), &error))
+        if (read && loadAnimText(text, nullptr, &baked, std::filesystem::path(ref).stem().string(), &error))
             loaded = std::make_shared<const ClipData>(std::move(baked));
         else
             std::fprintf(stderr, "Failed to load clip '%s': %s\n", ref.c_str(), error.empty() ? "can't read it" : error.c_str());
@@ -229,11 +228,10 @@ std::shared_ptr<const AnimGraph> AssetCache::animGraph(const std::string& path)
     if (const auto it = m_graphs.find(path); it != m_graphs.end())
         return it->second;
     std::shared_ptr<const AnimGraph> loaded;
-    std::ifstream file(resourcePath(path), std::ios::binary);
-    std::stringstream text;
-    text << file.rdbuf();
+    std::string text;
+    const bool read = readFile(resourcePath(path), text);
     std::string error;
-    std::optional<AnimGraph> graph = file ? loadAnimGraphText(text.str(), &error) : std::nullopt;
+    std::optional<AnimGraph> graph = read ? loadAnimGraphText(text, &error) : std::nullopt;
     if (graph)
         loaded = std::make_shared<const AnimGraph>(std::move(*graph));
     else

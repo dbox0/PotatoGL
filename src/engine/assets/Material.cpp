@@ -1,5 +1,7 @@
 #include "Material.h"
 
+#include "engine/core/Paths.h"
+
 #include <nlohmann/json.hpp>
 
 #include <charconv>
@@ -116,13 +118,11 @@ bool saveMaterialFile(const std::string& path, const MaterialAsset& material, st
 
 std::optional<MaterialAsset> loadMaterialFile(const std::string& path, std::string* error)
 {
-    std::ifstream file(path);
-    if (!file) {
+    std::string text;
+    if (!readFile(path, text)) {
         if (error)
             *error = "can't open " + path;
         return std::nullopt;
     }
-    std::stringstream ss;
-    ss << file.rdbuf();
-    return loadMaterial(ss.str(), error);
+    return loadMaterial(text, error);
 }

@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include "editor/AssetOps.h"
+#include "editor/ChildProcess.h"
 #include "editor/EditCommands.h"
 #include "editor/ModelImport.h"
 
@@ -17,9 +18,12 @@
 #include "engine/render/UIRenderer.h"
 #include "engine/scene/Camera.h"
 #include "engine/scene/Prefab.h"
+#include "engine/scene/SaveGame.h"
 #include "engine/scene/Scene.h"
 #include "engine/scene/SceneSerializer.h"
 #include "engine/scene/Transform.h"
+#include "engine/script/Scheduler.h"
+#include "engine/script/ScriptHotReload.h"
 #include "engine/ui/UiLayout.h"
 
 #include <imgui.h>
@@ -87,6 +91,19 @@ Editor::~Editor()
     shutdown();
 }
 
+void Editor::setBuildInfo(BuildGamePanel::BuildInfo info)
+{
+    ScriptRebuild::BuildInfo scripts{info.cmake, info.binaryDir, info.config, info.gameTarget,
+                                     childprocess::executablePath(), false};
+    if (!info.scriptTarget.empty()) {
+        scripts.target = info.scriptTarget;
+        scripts.output = info.scriptLibrary;
+        scripts.hotReload = true;
+    }
+    m_scriptRebuild.setBuildInfo(std::move(scripts));
+    m_buildPanel.setBuildInfo(std::move(info));
+}
+
 bool Editor::init(SDL_Window* window, SDL_GLContext context)
 {
     IMGUI_CHECKVERSION();
@@ -102,6 +119,8 @@ bool Editor::init(SDL_Window* window, SDL_GLContext context)
     m_initialized = true;
     m_window = window;
     m_debugPanel.init();
+    childprocess::executablePath();  // read before a rebuild replaces the file
+    childprocess::removeOldExecutable();
     return true;
 }
 
@@ -190,6 +209,20 @@ void Editor::update(const OverlayContext& context)
     handleDialogs(context);
     recordSelection(context.scene);
     updateTitle(context);
+    // Scripts: a library that was rebuilt reloads in Edit mode; without hot reload a
+    // rebuilt executable restarts
+    switch (m_scriptRebuild.poll(ImGui::GetTime(), context.playMode == PlayMode::Edit)) {
+    case ScriptRebuild::Action::Reload:
+        reloadScripts(context);
+        break;
+    case ScriptRebuild::Action::Restart:
+        if (context.playMode != PlayMode::Edit)
+            setPlaying(context, false);  // Play's changes never stick anyway
+        request(context, Pending::Restart);
+        break;
+    case ScriptRebuild::Action::None:
+        break;
+    }
     drawMenuBar(context);
     drawDockSpace();
     importDrops(context);
@@ -198,6 +231,8 @@ void Editor::update(const OverlayContext& context)
     m_profilerPanel.draw(context.renderer.profiler());
     m_postProcessPanel.draw(context.renderer);
     m_shadowsPanel.draw(context.renderer);
+    m_buildPanel.draw(sceneDirty(context));
+    m_scriptRebuild.drawLogWindow();
     m_hierarchyPanel.draw(context.scene, context.components, m_history, m_selection, m_actions);
     m_projectPanel.setComponents(&context.components);
     m_projectPanel.draw(m_thumbnails);
@@ -372,6 +407,27 @@ void Editor::drawDockSpace()
     ImGui::DockSpaceOverViewport(dockId, viewport);
 }
 
+void Editor::reloadScripts(const OverlayContext& context)
+{
+    std::vector<entt::registry*> others;
+    if (Scene* preview = m_viewer.scene())
+        others.push_back(&preview->registry());
+    const ScriptHotReload::Result result = context.scriptReload.reload(others);
+    m_scriptRebuild.reloaded(result.ok ? std::string() : result.error);
+    if (!result.ok) {
+        setStatus("Script reload failed");
+        return;
+    }
+    std::string status = "Scripts reloaded";
+    if (!result.missing.empty()) {
+        status += "; gone: ";
+        for (std::size_t i = 0; i < result.missing.size(); ++i)
+            status += (i ? ", " : "") + result.missing[i];
+        status += " (their values come back if they do)";
+    }
+    setStatus(std::move(status));
+}
+
 void Editor::drawMenuBar(const OverlayContext& context)
 {
     // The viewer leaves the scene alone: no scene commands, no scene undo
@@ -416,6 +472,10 @@ void Editor::drawMenuBar(const OverlayContext& context)
         } else if (!editing) {
             ImGui::TextDisabled("Stop playing to save or load");
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Build Game..."))
+            m_buildPanel.open() = true;
+        m_scriptRebuild.drawMenuItems(editing);
         ImGui::Separator();
         if (ImGui::MenuItem("Exit"))
             m_quitAsked = true;
@@ -492,6 +552,12 @@ void Editor::drawMenuBar(const OverlayContext& context)
 
     drawPlayButtons(context);
 
+    if (!viewer && m_scriptRebuild.drawMenuBarButton(editing) == ScriptRebuild::Action::Restart) {
+        if (context.playMode != PlayMode::Edit)
+            setPlaying(context, false);  // Play's changes never stick anyway
+        request(context, Pending::Restart);
+    }
+
     const char* modeText = context.playMode == PlayMode::Edit   ? "Edit"
                            : context.playMode == PlayMode::Play ? "Playing"
                                                                 : "Paused";
@@ -553,6 +619,10 @@ void Editor::setPlaying(const OverlayContext& context, bool playing)
     context.playMode = PlayMode::Edit;
     if (EventBus* bus = context.scene.registry().ctx().find<EventBus>())
         bus->clearQueue();
+    if (SaveGames* saves = context.scene.registry().ctx().find<SaveGames>())
+        saves->cancelPendingLoad();
+    if (Scheduler* scheduler = context.scene.registry().ctx().find<Scheduler>())
+        scheduler->clear();
     std::string error;
     if (loadScene(context.scene, context.components, m_playSnapshot, &error))
         setSelection(context.scene, m_playSelection);
@@ -638,7 +708,7 @@ std::string Editor::sceneName(const OverlayContext& context) const
 
 void Editor::request(const OverlayContext& context, Pending action, std::string sceneRef)
 {
-    if (action != Pending::Quit && context.playMode != PlayMode::Edit) {
+    if (action != Pending::Quit && action != Pending::Restart && context.playMode != PlayMode::Edit) {
         setStatus("Stop playing to change scenes or open prefabs");
         return;
     }
@@ -666,7 +736,8 @@ void Editor::runPending(const OverlayContext& context)
     std::string ref = std::exchange(m_pendingScene, {});
     m_pendingAfterSaveAs = false;
     // The prefab's changes are settled; the scene's come next
-    if (m_inPrefab && (action == Pending::NewScene || action == Pending::OpenScene || action == Pending::Quit)) {
+    if (m_inPrefab && (action == Pending::NewScene || action == Pending::OpenScene || action == Pending::Quit ||
+                       action == Pending::Restart)) {
         closePrefab(context);
         request(context, action, std::move(ref));
         return;
@@ -689,6 +760,16 @@ void Editor::runPending(const OverlayContext& context)
     case Pending::Quit:
         m_quitNow = true;
         break;
+    case Pending::Restart: {
+        const std::string& path = context.scene.path();
+        std::error_code ec;
+        m_restartScene = !path.empty() && assetops::isInsideRoot(path) && fs::exists(path, ec)
+                             ? assetops::toRef(path)
+                             : std::string();
+        m_restartNow = true;
+        m_quitNow = true;
+        break;
+    }
     case Pending::None:
         break;
     }

@@ -11,6 +11,7 @@
 #include "engine/render/UIRenderer.h"
 #include "engine/scene/Camera.h"
 #include "engine/scene/Scene.h"
+#include "engine/script/ScriptHotReload.h"
 #include "engine/script/ScriptRunner.h"
 #include "engine/ui/UiSystems.h"
 
@@ -33,6 +34,7 @@ private:
     std::unique_ptr<Game> m_game;
     Scene m_scene;
     std::unique_ptr<ScriptRunner> m_scripts;  // after m_scene: disconnects from its registry first
+    std::unique_ptr<ScriptHotReload> m_scriptReload;  // never unloads at exit: the scene may outlive it
     float m_fixedAccumulator = 0.0f;
     UiBarSystem m_uiBars;  // after m_scene: disconnects from its bus first
     PlayMode m_playMode = PlayMode::Play;
@@ -48,7 +50,8 @@ private:
     GameContext gameContext() { return {*m_renderer, m_scene, m_camera, m_components}; }
     OverlayContext overlayContext()
     {
-        return {*m_renderer, *m_ui, m_assets, m_scene, m_camera, m_controller, m_components, m_playMode, m_animationPreview};
+        return {*m_renderer, *m_ui,       m_assets,   m_scene,            m_camera,
+                m_controller, m_components, m_playMode, m_animationPreview, *m_scriptReload};
     }
     Scene& activeScene();
     void loadStartupScene(const std::string& scene);

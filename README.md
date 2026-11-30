@@ -20,6 +20,15 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
 - Input Actions: named actions bound to keyboard, mouse and gamepad in `.inputactions`
   assets, edited in an Input Actions window, read through a `PlayerInput`
   (see [docs/Input.md](docs/Input.md))
+- Timers, Unity-style coroutines (C++20 `co_await`) and tweens with easing for scripts
+  (see [docs/Coroutines.md](docs/Coroutines.md))
+- Settings backend: window mode, resolution, vsync, frame cap, quality presets and
+  volumes, saved per user (see [docs/Settings.md](docs/Settings.md))
+- Packaging: File > Build Game (or the `<game>_package` target) writes a release folder
+  with the player and a `data.pak` of stripped, minified assets
+  (see [docs/Building.md](docs/Building.md))
+- Save slots (the scene plus the game's own values) and a PlayerPrefs-style `Prefs`
+  store, both in the user's data folder (see [docs/SaveGame.md](docs/SaveGame.md))
 - Skeletal animation: GPU skinning, Unity-style Animator Controllers (state machines,
   blend trees, layers with masks, clip events, root motion, IK goals), with an Animator
   window and an Animation Viewer / Poser (see [docs/Animation.md](docs/Animation.md))
@@ -175,15 +184,16 @@ src/
   potato/Potato/ public headers games include: Script.h, Game.h, Core.h, Math.h
   launcher/      potato::run(), compiled into each game (+ Editor with POTATO_BUILD_EDITOR)
   engine/        lib Potato::Engine - never links ImGui
-    app/         App (window, loop), CameraController, Game and Overlay interfaces
+    app/         App (window, loop), Settings, CameraController, Game and Overlay interfaces
     assets/      file loaders producing ModelData / ImageData, no GL
-    core/        Paths: resourcePath() (project, then built-ins), enginePath()
+    core/        Paths: resourcePath() (project, then built-ins), readFile() (pack, then disk); Pack, Prefs
     gfx/         thin GL wrappers: buffers, texture array, shaders, render targets
     reflect/     ComponentRegistry: runtime component/field descriptions for tools
     render/      Renderer: owns GPU buffers, uploads models, draws the scene
     scene/       Scene (registry + hierarchy), Transform, Camera, engine components
-    script/      ScriptContext, ScriptRunner
+    script/      ScriptContext, ScriptRunner, Scheduler (timers, coroutines, tweens)
   editor/        lib Potato::Editor - the only code that touches ImGui; optional
+  tools/         PotatoPack: packages a game (player + data.pak)
   third_party/   glad, single-header library implementation files
 shaders/         GLSL 430
 assets/          engine built-ins: fonts, UI prefabs

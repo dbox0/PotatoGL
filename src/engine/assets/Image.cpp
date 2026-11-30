@@ -1,5 +1,7 @@
 #include "Image.h"
 
+#include "engine/core/Paths.h"
+
 #include <stb_image.h>
 #include <stb_image_write.h>
 
@@ -21,8 +23,12 @@ static std::optional<ImageData> takePixels(unsigned char* pixels, int width, int
 
 std::optional<ImageData> loadImage(const std::string& path)
 {
-    int w, h, channels;
-    unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &channels, 4);
+    int w = 0, h = 0, channels = 0;
+    std::string bytes;
+    unsigned char* pixels = nullptr;
+    if (readFile(path, bytes))
+        pixels = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()),
+                                       static_cast<int>(bytes.size()), &w, &h, &channels, 4);
     if (!pixels)
         std::fprintf(stderr, "Failed to load %s\n", path.c_str());
     return takePixels(pixels, w, h);
@@ -30,8 +36,12 @@ std::optional<ImageData> loadImage(const std::string& path)
 
 std::optional<HdrImageData> loadImageHdr(const std::string& path)
 {
-    int w, h, channels;
-    float* pixels = stbi_loadf(path.c_str(), &w, &h, &channels, 3);
+    int w = 0, h = 0, channels = 0;
+    std::string bytes;
+    float* pixels = nullptr;
+    if (readFile(path, bytes))
+        pixels = stbi_loadf_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()),
+                                        static_cast<int>(bytes.size()), &w, &h, &channels, 3);
     if (!pixels) {
         std::fprintf(stderr, "Failed to load %s: %s\n", path.c_str(), stbi_failure_reason());
         return std::nullopt;

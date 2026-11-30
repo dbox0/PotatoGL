@@ -17,13 +17,15 @@ struct TagsAndLayers
     static constexpr int LayerCount = 32;
     static constexpr const char* DefaultLayer = "Default";  // layer 0, can't be renamed
     static constexpr const char* Untagged = "Untagged";     // always a tag, never stored
+    // Always a tag, never stored: packaging a game leaves these objects (and their children) out
+    static constexpr const char* EditorOnly = "EditorOnly";
 
     std::array<std::string, LayerCount> layers{DefaultLayer};  // "" = unnamed
     std::vector<std::string> tags{"Player", "Respawn", "Finish"};  // after Untagged
 
     // -1 if no layer has that name
     int layerIndex(std::string_view name) const;
-    // Untagged or one of tags
+    // Untagged, EditorOnly or one of tags
     bool hasTag(std::string_view tag) const;
     // "Layer 9" for an unnamed one
     std::string layerLabel(int index) const;

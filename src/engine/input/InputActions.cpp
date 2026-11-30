@@ -660,12 +660,9 @@ std::shared_ptr<const InputActionAsset> InputActionLibrary::get(const std::strin
     if (const auto it = m_assets.find(ref); it != m_assets.end())
         return it->second;
     std::shared_ptr<const InputActionAsset> loaded;
-    std::ifstream file(resourcePath(ref));
-    if (file) {
-        std::stringstream text;
-        text << file.rdbuf();
+    if (std::string text; readFile(resourcePath(ref), text)) {
         std::string error;
-        if (std::optional<InputActionAsset> asset = loadInputActionsText(text.str(), &error))
+        if (std::optional<InputActionAsset> asset = loadInputActionsText(text, &error))
             loaded = std::make_shared<const InputActionAsset>(std::move(*asset));
         else
             std::fprintf(stderr, "[Input] can't read %s: %s\n", ref.c_str(), error.c_str());

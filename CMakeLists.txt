@@ -14,6 +14,7 @@ include(FetchContent)
 option(POTATO_BUILD_EDITOR "Build the ImGui editor; games open it on their project" ON)
 option(POTATO_BUILD_SAMPLES "Build the sample games in samples/" ${PROJECT_IS_TOP_LEVEL})
 option(POTATO_BUILD_TESTS "Build the headless tests in tests/ (run with ctest)" OFF)
+option(POTATO_HOT_RELOAD "Editor builds: scripts in a shared library the editor reloads when they change (Linux)" ON)
 
 # SDL3 and glm use an installed package if found, otherwise they are downloaded.
 # A downloaded SDL3 is built static so no DLL has to sit next to the executable.
@@ -133,6 +134,7 @@ set(POTATO_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "")
 # Public SDK headers for user scripts: #include <Potato/Math.h>
 add_library(PotatoMath INTERFACE
         src/potato/Potato/Math.h
+        src/potato/Potato/Math/Easing.h
         src/potato/Potato/Math/Interpolation.h
         src/potato/Potato/Math/Trig.h
         src/potato/Potato/Math/Types.h)
@@ -176,6 +178,8 @@ add_library(PotatoEngine STATIC
         src/engine/app/Overlay.h
         src/engine/app/PlayMode.h
         src/engine/app/ProjectConfig.h
+        src/engine/app/Settings.cpp
+        src/engine/app/Settings.h
         src/engine/assets/AssetCache.cpp
         src/engine/assets/AssetCache.h
         src/engine/assets/AssetTypes.cpp
@@ -204,8 +208,12 @@ add_library(PotatoEngine STATIC
         src/engine/core/Input.h
         src/engine/core/LogCapture.cpp
         src/engine/core/LogCapture.h
+        src/engine/core/Pack.cpp
+        src/engine/core/Pack.h
         src/engine/core/Paths.cpp
         src/engine/core/Paths.h
+        src/engine/core/Prefs.cpp
+        src/engine/core/Prefs.h
         src/engine/input/InputActions.cpp
         src/engine/input/InputActions.h
         src/engine/physics/Physics.cpp
@@ -251,6 +259,8 @@ add_library(PotatoEngine STATIC
         src/engine/scene/Components.h
         src/engine/scene/Prefab.cpp
         src/engine/scene/Prefab.h
+        src/engine/scene/SaveGame.cpp
+        src/engine/scene/SaveGame.h
         src/engine/scene/Scene.cpp
         src/engine/scene/Scene.h
         src/engine/scene/SceneSerializer.cpp
@@ -262,9 +272,16 @@ add_library(PotatoEngine STATIC
         src/engine/script/GameObject.h
         src/engine/script/ScriptContext.h
         src/engine/script/ScriptRegistry.h
+        src/engine/script/ScriptHotReload.cpp
+        src/engine/script/ScriptHotReload.h
+        src/engine/script/ScriptModule.cpp
+        src/engine/script/ScriptModule.h
         src/engine/script/ScriptRunner.cpp
+        src/engine/script/Coroutine.h
         src/engine/script/EventListeners.h
         src/engine/script/ScriptRunner.h
+        src/engine/script/Scheduler.cpp
+        src/engine/script/Scheduler.h
         src/engine/ui/Font.cpp
         src/engine/ui/Font.h
         src/engine/ui/UiComponents.h
@@ -312,6 +329,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/AssetOps.cpp
             src/editor/AssetOps.h
             src/editor/CanvasPanel.cpp
+            src/editor/ChildProcess.cpp
+            src/editor/ChildProcess.h
             src/editor/CanvasPanel.h
             src/editor/ConsolePanel.cpp
             src/editor/ConsolePanel.h
@@ -332,6 +351,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/InspectorPanel.h
             src/editor/PostProcessPanel.cpp
             src/editor/PostProcessPanel.h
+            src/editor/BuildGamePanel.cpp
+            src/editor/BuildGamePanel.h
             src/editor/ShadowsPanel.cpp
             src/editor/ShadowsPanel.h
             src/editor/ProfilerPanel.cpp
@@ -348,6 +369,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/SceneHierarchyPanel.h
             src/editor/SceneViewPanel.cpp
             src/editor/SceneViewPanel.h
+            src/editor/ScriptRebuild.cpp
+            src/editor/ScriptRebuild.h
             src/editor/Selection.h
             src/editor/ThumbnailCache.cpp
             src/editor/ThumbnailCache.h
@@ -357,6 +380,15 @@ if(POTATO_BUILD_EDITOR)
     target_link_libraries(PotatoEditor PUBLIC PotatoEngine PRIVATE imgui nlohmann_json::nlohmann_json)
     target_compile_options(PotatoEditor PRIVATE ${WARNING_FLAGS})
 endif()
+
+# Packaging: PotatoPack writes a game's release folder (see docs/Building.md)
+add_library(PotatoPackLib STATIC src/tools/PackBuilder.cpp src/tools/PackBuilder.h)
+target_link_libraries(PotatoPackLib PUBLIC PotatoEngine PRIVATE nlohmann_json::nlohmann_json stb_image)
+target_include_directories(PotatoPackLib PUBLIC src/tools)
+target_compile_options(PotatoPackLib PRIVATE ${WARNING_FLAGS})
+add_executable(PotatoPack src/tools/PotatoPack.cpp)
+target_link_libraries(PotatoPack PRIVATE PotatoPackLib)
+target_compile_options(PotatoPack PRIVATE ${WARNING_FLAGS})
 
 include(cmake/PotatoGame.cmake)
 
@@ -374,4 +406,37 @@ if(POTATO_BUILD_TESTS)
     target_link_libraries(InputTests PRIVATE PotatoEngine)
     target_compile_options(InputTests PRIVATE ${WARNING_FLAGS})
     add_test(NAME InputTests COMMAND InputTests)
+    add_executable(SaveGameTests tests/SaveGameTests.cpp)
+    target_link_libraries(SaveGameTests PRIVATE PotatoEngine)
+    target_compile_options(SaveGameTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME SaveGameTests COMMAND SaveGameTests)
+    add_executable(SchedulerTests tests/SchedulerTests.cpp)
+    target_link_libraries(SchedulerTests PRIVATE PotatoEngine)
+    target_compile_options(SchedulerTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME SchedulerTests COMMAND SchedulerTests)
+    add_executable(PackTests tests/PackTests.cpp)
+    target_link_libraries(PackTests PRIVATE PotatoPackLib)
+    target_compile_options(PackTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME PackTests COMMAND PackTests)
+    # Script libraries swapped under a live scene (see cmake/PotatoGame.cmake: hot reload)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+        add_executable(HotReloadTests tests/HotReloadTests.cpp)
+        target_link_libraries(HotReloadTests PRIVATE PotatoEngine)
+        target_compile_options(HotReloadTests PRIVATE ${WARNING_FLAGS})
+        set_target_properties(HotReloadTests PROPERTIES ENABLE_EXPORTS ON)
+        target_link_options(HotReloadTests PRIVATE
+                "LINKER:--whole-archive" "$<TARGET_FILE:PotatoEngine>" "LINKER:--no-whole-archive")
+        foreach(version 0 1 2)
+            add_library(HotReloadMoverV${version} MODULE tests/hotreload/Mover.cpp src/launcher/ScriptLibrary.cpp)
+            target_link_libraries(HotReloadMoverV${version} PRIVATE "$<COMPILE_ONLY:PotatoEngine>")
+            target_compile_definitions(HotReloadMoverV${version} PRIVATE MOVER_VERSION=${version})
+            target_compile_options(HotReloadMoverV${version} PRIVATE
+                    -Wno-unused-parameter "$<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>")
+            add_dependencies(HotReloadTests HotReloadMoverV${version})
+            target_compile_definitions(HotReloadTests PRIVATE
+                    "MOVER_V${version}=\"$<TARGET_FILE:HotReloadMoverV${version}>\"")
+        endforeach()
+        target_compile_definitions(HotReloadTests PRIVATE "HOTRELOAD_DIR=\"${CMAKE_CURRENT_BINARY_DIR}\"")
+        add_test(NAME HotReloadTests COMMAND HotReloadTests)
+    endif()
 endif()

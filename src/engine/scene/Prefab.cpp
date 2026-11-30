@@ -58,12 +58,10 @@ std::uint64_t randomUuid()
 
 std::optional<std::string> readPrefab(const std::string& ref)
 {
-    std::ifstream file(resourcePath(ref));
-    if (!file)
+    std::string text;
+    if (!readFile(resourcePath(ref), text))
         return std::nullopt;
-    std::stringstream ss;
-    ss << file.rdbuf();
-    return ss.str();
+    return text;
 }
 
 void collectTree(const Scene& scene, entt::entity e, std::vector<entt::entity>& out)

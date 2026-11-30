@@ -1,14 +1,17 @@
 #include "App.h"
 
 #include "engine/anim/AnimationSystem.h"
+#include "engine/app/Settings.h"
 #include "engine/core/EngineTime.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
 #include "engine/core/Paths.h"
+#include "engine/core/Prefs.h"
 #include "engine/input/InputActions.h"
 #include "engine/physics/Physics.h"
 #include "engine/scene/ComponentReflection.h"
 #include "engine/scene/Prefab.h"
+#include "engine/scene/SaveGame.h"
 #include "engine/scene/SceneSerializer.h"
 #include "engine/ui/UiComponents.h"
 #include "engine/ui/UiLayout.h"
@@ -33,6 +36,9 @@ static void GLAD_API_PTR glDebugCallback(GLenum, GLenum type, GLuint, GLenum sev
 
 App::~App()
 {
+    std::string prefsError;
+    if (!Prefs::save(&prefsError))
+        std::fprintf(stderr, "Prefs not saved: %s\n", prefsError.c_str());
     if (m_game && m_renderer)
         m_game->shutdown(gameContext());
     m_game.reset();
@@ -51,10 +57,17 @@ App::~App()
 
 bool App::init(const ProjectConfig& project)
 {
+    // A packaged game: everything comes from data.pak, whatever the project folder says
+    if (std::string packError; !mountPackNextToExecutable(&packError) && packError.rfind("no ", 0) != 0)
+        std::fprintf(stderr, "data.pak not loaded: %s\n", packError.c_str());
     setProjectDir(project.projectDir);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "Failed to init SDL: %s\n", SDL_GetError());
         return false;
+    }
+    if (char* pref = SDL_GetPrefPath("Potato", project.name.c_str())) {
+        setUserDataDir(pref);
+        SDL_free(pref);
     }
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
@@ -119,10 +132,22 @@ bool App::init(const ProjectConfig& project)
     m_uiBars.attach(m_scene, m_scene.registry().ctx().emplace<EventBus>());
     registerSceneComponents(m_components);
     registerUiComponents(m_components);
+    m_scene.registry().ctx().emplace<SaveGames>(m_scene, m_components);
+    m_scene.registry().ctx().emplace<Scheduler>(m_scene);
+    // The player's settings; the editor keeps its own until a script applies some
+    Settings& settings = m_scene.registry().ctx().emplace<Settings>(m_window, m_renderer.get(), project.width,
+                                                                     project.height, !m_overlay);
+    settings.load();
+    if (!m_overlay)
+        settings.apply(settings.current());
     if (m_game && !m_game->init(gameContext()))
         return false;
     m_scripts = std::make_unique<ScriptRunner>(m_scene, m_components);
-    m_scripts->registerAll();
+    m_scriptReload = std::make_unique<ScriptHotReload>(m_scene, m_components, *m_scripts,
+                                                       m_overlay ? project.scriptLibrary : std::string());
+    std::string scriptError;
+    if (!m_scriptReload->loadInitial(&scriptError))  // registers every script
+        std::printf("%s\n", scriptError.c_str());
     loadStartupScene(project.startupScene);
 
     m_camera.getTransform().setPos({0.0f, 12.0f, 22.0f});
@@ -151,7 +176,10 @@ void App::loadStartupScene(const std::string& scene)
 void App::updateGameplay(float dt)
 {
     const GameContext context = gameContext();
+    Scheduler& scheduler = m_scene.registry().ctx().get<Scheduler>();
     m_scripts->update(dt);
+    scheduler.update();
+    m_scene.flushDeferred();
     if (m_game)
         m_game->update(context, dt);
 
@@ -162,6 +190,8 @@ void App::updateGameplay(float dt)
         if (m_game)
             m_game->fixedUpdate(context, step);
         m_scripts->fixedUpdate(step);
+        scheduler.fixedUpdate();
+        m_scene.flushDeferred();
         m_scene.updateWorldTransforms();
         PhysicsWorld& physics = m_scene.registry().ctx().get<PhysicsWorld>();
         physics.step(m_scene, step);
@@ -474,7 +504,15 @@ void App::run()
 {
     m_running = true;
     Uint64 lastTicks = SDL_GetTicksNS();
+    const Settings& settings = m_scene.registry().ctx().get<Settings>();
     while (m_running) {
+        // GameSettings::maxFrameRate: wait out the rest of the frame before starting the next
+        if (const int maxFps = settings.current().maxFrameRate; maxFps > 0) {
+            const Uint64 frame = SDL_NS_PER_SECOND / static_cast<Uint64>(maxFps);
+            const Uint64 spent = SDL_GetTicksNS() - lastTicks;
+            if (spent < frame)
+                SDL_DelayPrecise(frame - spent);
+        }
         const Uint64 now = SDL_GetTicksNS();
         const float dt = static_cast<float>(now - lastTicks) * 1e-9f;
         lastTicks = now;
@@ -493,6 +531,7 @@ void App::run()
         }
         if (m_playMode != PlayMode::Edit && m_timePlayMode == PlayMode::Edit) {
             engineTime::resetForPlay();
+            m_scene.registry().ctx().get<Scheduler>().clear();
             m_scene.registry().ctx().get<PhysicsWorld>().reset();
         }
         m_timePlayMode = m_playMode;
@@ -527,6 +566,13 @@ void App::run()
         if (m_playMode == PlayMode::Play)
             lateUpdateGameplay(gameDt);
         m_scene.registry().ctx().get<EventBus>().flush();
+        // A save loaded by a script replaces the scene here, with no hook running
+        if (m_playMode != PlayMode::Edit) {
+            std::string loadError;
+            SaveGames& saves = m_scene.registry().ctx().get<SaveGames>();
+            if (saves.hasPendingLoad() && !saves.applyPendingLoad(&loadError))
+                std::fprintf(stderr, "Load failed: %s\n", loadError.c_str());
+        }
         if (m_playMode != PlayMode::Paused)
             m_uiBars.update(m_scene, dt, m_playMode == PlayMode::Play);
 

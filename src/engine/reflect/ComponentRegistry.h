@@ -122,6 +122,10 @@ struct ComponentInfo
     bool removable = true;
     bool header = false;   // the inspector shows it in its header (name, tag, layer), not as a component
     std::string category;  // Add Component submenu, e.g. "Physics"; empty: listed at the top level
+    entt::id_type type = 0;  // entt::type_hash, the id of its storage
+    // Creates its storage in r if missing, with the code of whoever registered it
+    // (ScriptHotReload: storage built by script code must not outlive the script library)
+    void (*prepare)(entt::registry& r) = nullptr;
     bool (*has)(entt::registry&, entt::entity) = nullptr;
     void* (*get)(entt::registry&, entt::entity) = nullptr;  // nullptr result for tags
     void (*add)(entt::registry&, entt::entity) = nullptr;
@@ -245,6 +249,8 @@ public:
         auto info = std::make_unique<ComponentInfo>();
         info->name = nicifyName(id);
         info->id = std::move(id);
+        info->type = entt::type_hash<T>::value();
+        info->prepare = [](entt::registry& r) { (void)r.storage<T>(); };
         info->has = [](entt::registry& r, entt::entity e) { return r.all_of<T>(e); };
         info->get = [](entt::registry& r, entt::entity e) -> void* {
             if constexpr (std::is_empty_v<T>)
@@ -281,4 +287,10 @@ public:
     }
 
     const std::vector<std::unique_ptr<ComponentInfo>>& all() const { return m_infos; }
+
+    // Drops every script's entry (ScriptRunner::clear, before their code is unloaded)
+    void removeScripts()
+    {
+        std::erase_if(m_infos, [](const std::unique_ptr<ComponentInfo>& info) { return info->isScript; });
+    }
 };

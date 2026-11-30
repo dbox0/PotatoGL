@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -565,9 +566,32 @@ public:
 
 }
 
+// The .gltf/.glb and its .bin buffers go through readFile, so packed games load them too
+static cgltf_result readGltfFile(const cgltf_memory_options*, const cgltf_file_options*, const char* path,
+                                 cgltf_size* size, void** data)
+{
+    std::string bytes;
+    if (!readFile(path, bytes))
+        return cgltf_result_file_not_found;
+    void* copy = std::malloc(bytes.size() ? bytes.size() : 1);
+    if (!copy)
+        return cgltf_result_out_of_memory;
+    std::memcpy(copy, bytes.data(), bytes.size());
+    *size = bytes.size();
+    *data = copy;
+    return cgltf_result_success;
+}
+
+static void releaseGltfFile(const cgltf_memory_options*, const cgltf_file_options*, void* data)
+{
+    std::free(data);
+}
+
 std::optional<ModelData> loadGltf(const std::string& path)
 {
     cgltf_options options{};
+    options.file.read = readGltfFile;
+    options.file.release = releaseGltfFile;
     cgltf_data* data = nullptr;
     if (cgltf_parse_file(&options, path.c_str(), &data) != cgltf_result_success) {
         std::fprintf(stderr, "Failed to parse %s\n", path.c_str());

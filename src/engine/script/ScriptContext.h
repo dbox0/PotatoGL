@@ -4,15 +4,25 @@
 #include "engine/core/Input.h"
 #include "engine/physics/Physics.h"
 #include "engine/scene/Components.h"
+#include "engine/app/Settings.h"
+#include "engine/scene/SaveGame.h"
 #include "engine/scene/Scene.h"
 #include "engine/scene/Transform.h"
 #include "engine/script/EventListeners.h"
 #include "engine/script/GameObject.h"
+#include "engine/script/Scheduler.h"
 
 #include <Potato/Core/Time.h>
+#include <Potato/Math.h>
 
+#include <entt/core/type_info.hpp>
+#include <entt/entity/component.hpp>
+
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -25,6 +35,18 @@ template<typename Class, typename Ret, typename... Args>
 struct MethodClass<Ret (Class::*)(Args...)>
 {
     using Type = Class;
+};
+
+// First parameter of a script method: Coroutine (Script::*)(ScriptContext, ...)
+template<typename>
+struct MethodFirstArg
+{
+    using Type = void;
+};
+template<typename Class, typename Ret, typename First, typename... Rest>
+struct MethodFirstArg<Ret (Class::*)(First, Rest...)>
+{
+    using Type = First;
 };
 }  // namespace detail
 
@@ -41,10 +63,14 @@ private:
     // Stays valid for one hook: Transforms are only added mid-hook (pages don't move),
     // never removed, since destruction is deferred
     Transform* m_transform = nullptr;
+    // A copy (a coroutine's parameter) outlives the hook, so it looks the Transform up each time
+    bool m_cacheTransform = true;
 
 public:
     ScriptContext(Scene& s, entt::entity e, TransformStorage* transforms = nullptr)
         : scene(s), self(e), m_transforms(transforms) {}
+    ScriptContext(const ScriptContext& other) : scene(other.scene), self(other.self), m_cacheTransform(false) {}
+    ScriptContext& operator=(const ScriptContext&) = delete;
 
     entt::registry& registry() { return scene.registry(); }
 
@@ -184,6 +210,8 @@ public:
 
     Transform& transform()
     {
+        if (!m_cacheTransform)
+            return get<Transform>();
         if (!m_transform)
             m_transform = m_transforms ? &m_transforms->get(self) : &get<Transform>();
         return *m_transform;
@@ -201,6 +229,109 @@ public:
     PlayerInput* playerInput() { return findPlayerInput(scene, self); }
 
     void destroy() { scene.registry().emplace_or_replace<Dead>(self); }
+
+    // --- Timers, coroutines and tweens (see engine/script/Scheduler.h). Each one belongs to
+    // this object: it waits while the object is Disabled and ends when it's destroyed. ---
+
+    Scheduler& scheduler() { return scene.registry().ctx().get<Scheduler>(); }
+
+    // fn(ctx) once after delay seconds (scaled time), with ctx for this object
+    TimerHandle invoke(float delay, Scheduler::Callback fn)
+    {
+        return scheduler().invoke(self, delay, std::move(fn));
+    }
+    // After delay, then every interval seconds
+    TimerHandle invokeRepeating(float delay, float interval, Scheduler::Callback fn)
+    {
+        return scheduler().invoke(self, delay, std::move(fn), interval);
+    }
+    // A method of a script on this object: ctx.invoke<&Bomb::explode>(2.0f) calls
+    // explode(ScriptContext&) if the Bomb is still there; removing the Bomb cancels it
+    template<auto Method>
+    TimerHandle invoke(float delay, float interval = -1.0f)
+    {
+        using Script = typename detail::MethodClass<decltype(Method)>::Type;
+        return scheduler().invoke(
+            self, delay,
+            [](ScriptContext& ctx) {
+                if (Script* script = ctx.getComponent<Script>())
+                    (script->*Method)(ctx);
+            },
+            interval, entt::type_hash<Script>::value());
+    }
+    template<auto Method>
+    TimerHandle invokeRepeating(float delay, float interval) { return invoke<Method>(delay, interval); }
+    void cancelInvoke(TimerHandle timer) { scheduler().cancel(timer); }
+    void cancelInvokes() { scheduler().cancelTimers(self); }
+
+    // Runs a coroutine now up to its first co_await; it then resumes when its wait is over.
+    // Take the ScriptContext by value in a coroutine: the hook's ctx is gone once it waits.
+    CoroutineHandle startCoroutine(Coroutine coroutine) { return scheduler().start(self, std::move(coroutine)); }
+    // A coroutine method of a script on this object: ctx.startCoroutine<&Door::open>(2.0f)
+    // calls open(ScriptContext ctx, float). Removing the script stops it. The method uses
+    // `this` across waits, so the script needs stable storage:
+    //   static constexpr bool in_place_delete = true;
+    template<auto Method, typename... Args>
+    CoroutineHandle startCoroutine(Args&&... args)
+    {
+        using Script = typename detail::MethodClass<decltype(Method)>::Type;
+        static_assert(entt::component_traits<Script>::in_place_delete,
+                      "a coroutine method keeps `this` across waits: add "
+                      "`static constexpr bool in_place_delete = true;` to the script so it never moves");
+        static_assert(std::is_same_v<typename detail::MethodFirstArg<decltype(Method)>::Type, ScriptContext>,
+                      "take the ScriptContext by value: Coroutine method(ScriptContext ctx, ...)");
+        Script* script = getComponent<Script>();
+        if (!script)
+            return {};
+        return scheduler().start(self, (script->*Method)(ScriptContext(*this), std::forward<Args>(args)...),
+                                 entt::type_hash<Script>::value());
+    }
+    void stopCoroutine(CoroutineHandle coroutine) { scheduler().stop(coroutine); }
+    void stopAllCoroutines() { scheduler().stopCoroutines(self); }
+
+    // Tweens this object's local Transform from where it is when the tween starts
+    Tween tweenPosition(const glm::vec3& to, float duration)
+    {
+        return tweenTransform(duration, to, [](Transform& t) { return t.getPos(); },
+                              [](Transform& t, const glm::vec3& v) { t.setPos(v); });
+    }
+    Tween tweenScale(const glm::vec3& to, float duration)
+    {
+        return tweenTransform(duration, to, [](Transform& t) { return t.getScale(); },
+                              [](Transform& t, const glm::vec3& v) { t.setScale(v); });
+    }
+    Tween tweenRotation(const glm::quat& to, float duration)
+    {
+        return scheduler().tween(self, duration,
+                                 [to, from = std::optional<glm::quat>()](ScriptContext& ctx, float k) mutable {
+                                     Transform* t = ctx.getComponent<Transform>();
+                                     if (!t)
+                                         return;
+                                     if (!from)
+                                         from = t->getRot();
+                                     t->setRot(potato::Math::slerp(*from, to, k));
+                                 });
+    }
+    // Any value: set(ctx, value) each frame, value going from `from` to `to`
+    template<typename T>
+    Tween tweenValue(T from, T to, float duration, std::function<void(ScriptContext&, const T&)> set)
+    {
+        return scheduler().tween(self, duration, [from, to, set = std::move(set)](ScriptContext& ctx, float k) {
+            set(ctx, potato::Math::lerp(from, to, k));
+        });
+    }
+    Tween tweenFloat(float from, float to, float duration, std::function<void(ScriptContext&, const float&)> set)
+    {
+        return tweenValue<float>(from, to, duration, std::move(set));
+    }
+    // complete: each one jumps to its end and calls its onComplete
+    void killTweens(bool complete = false) { scheduler().killTweens(self, complete); }
+
+    // Resolution, window mode, vsync, quality and volumes (see engine/app/Settings.h)
+    Settings& settings() { return scene.registry().ctx().get<Settings>(); }
+
+    // Save slots (see engine/scene/SaveGame.h): saves().save("slot1"), saves().load("slot1")
+    SaveGames& saves() { return scene.registry().ctx().get<SaveGames>(); }
 
     EventBus* events() { return scene.registry().ctx().find<EventBus>(); }
 
@@ -248,4 +379,19 @@ public:
     // Captures must fit Scene::Deferred (64 bytes); no heap allocation
     template<typename F>
     void defer(F&& fn) { scene.defer(std::forward<F>(fn)); }
+
+private:
+    template<typename Get, typename Set>
+    Tween tweenTransform(float duration, const glm::vec3& to, Get get, Set set)
+    {
+        return scheduler().tween(self, duration,
+                                 [to, get, set, from = std::optional<glm::vec3>()](ScriptContext& ctx, float k) mutable {
+                                     Transform* t = ctx.getComponent<Transform>();
+                                     if (!t)
+                                         return;
+                                     if (!from)
+                                         from = get(*t);
+                                     set(*t, potato::Math::lerp(*from, to, k));
+                                 });
+    }
 };

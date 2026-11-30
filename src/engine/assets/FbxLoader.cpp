@@ -504,9 +504,20 @@ public:
 
 }  // namespace
 
+// The model and the files it pulls in (an .obj's .mtl) go through readFile, so packed games load them too
+static bool openFbxFile(void*, ufbx_stream* stream, const char* path, size_t pathLength, const ufbx_open_file_info*)
+{
+    std::string bytes;
+    if (!readFile(std::string(path, pathLength), bytes))
+        return false;
+    ufbx_open_memory_opts memory{};  // copies the bytes
+    return ufbx_open_memory(stream, bytes.data(), bytes.size(), &memory, nullptr);
+}
+
 std::optional<ModelData> loadFbx(const std::string& path)
 {
     ufbx_load_opts opts{};
+    opts.open_file_cb.fn = openFbxFile;
     opts.target_axes = ufbx_axes_right_handed_y_up;
     opts.target_unit_meters = 1.0f;
     // Converts through the nodes' transforms instead of the root's, so joints start at the root

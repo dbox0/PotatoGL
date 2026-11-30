@@ -1,5 +1,7 @@
 #include "ModelMeta.h"
 
+#include "engine/core/Paths.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -38,12 +40,10 @@ void ModelMeta::setMaterial(std::size_t index, const std::string& name, const st
 ModelMeta loadModelMeta(const std::string& file)
 {
     ModelMeta meta;
-    std::ifstream in(modelMetaPath(file));
-    if (!in)
+    std::string text;
+    if (!readFile(modelMetaPath(file), text))
         return meta;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    const json root = json::parse(ss.str(), nullptr, false);
+    const json root = json::parse(text, nullptr, false);
     if (!root.is_object())
         return meta;
     if (const auto version = root.find("version");

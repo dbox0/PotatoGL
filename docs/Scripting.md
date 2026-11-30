@@ -20,8 +20,9 @@ components at once, turn it into a system (see the end of this page).
 2. Type a name, for example `Bobber`, and press **Create**. The editor writes
    `Bobber.h` and `Bobber.cpp` from a template and selects the `.cpp`. Double-click it to
    open it in your code editor.
-3. Write the script (below), then **rebuild the project**. There's no hot reload yet: the
-   new script is compiled into the game on the next build.
+3. Write the script (below) and save it. The editor notices, compiles the scripts in the
+   background (the menu bar shows *Compiling scripts...*) and reloads them, all without
+   leaving the scene. See [Hot reload](#hot-reload).
 4. Select an object, then in the **Inspector** click **Add Script > Bobber**.
 5. Press **Play**.
 
@@ -31,7 +32,42 @@ why when it can't be used.
 
 Anything ending in `.cpp` or `.h` under `assets/` is compiled into the game, so you can
 also make or copy script files by hand. New files are picked up on the next build
-without editing `CMakeLists.txt`.
+(in the editor, as soon as they're saved) without editing `CMakeLists.txt`.
+
+## Hot reload
+
+In the editor, scripts under `assets/` are built into a shared library, `<game>_scripts`,
+separate from the editor itself. When a script file is saved, created or deleted, the
+editor rebuilds that library in the background and swaps it in:
+
+- **Edit mode**: it reloads as soon as the build is done. Every script component keeps
+  its field values, and objects, selection, undo history and unsaved changes stay as
+  they were. Fields a script gained start at their defaults. Fields it lost are dropped.
+  `onCreate` runs again for each script, as it does when a scene loads.
+- **Play mode**: the build still runs, but the reload waits until you press **Stop**.
+- **Build errors**: the menu bar shows *Script build failed*. Click it, or open
+  **File > Script Build Output**, to see the compiler output. The old scripts keep
+  running until a build works.
+- **A deleted or renamed script**: its components are removed and the status bar names
+  it. The editor keeps their values for this session, so they come back if the type
+  returns.
+
+**File > Recompile Scripts** rebuilds and reloads on demand.
+
+Limits:
+
+- Hot reload needs Linux and CMake 3.27 or newer, with `POTATO_HOT_RELOAD` on (the
+  default). Elsewhere the scripts are linked into the editor, and the menu bar offers
+  **Scripts changed: Rebuild & Restart** instead.
+- Scripts in the game's own sources (the `SOURCES` of `potato_add_game`, e.g. Sandbox's
+  `src/scripts/`) are part of the executable and don't reload. Those sources can use a
+  script type's inline members but can't call functions defined in a script's `.cpp`.
+- Data a script keeps in storage that only script code uses (a component type defined
+  in a script file and never registered) is dropped on reload. So is anything a script
+  put in `registry.ctx()`.
+- Changing engine headers needs a full rebuild and restart, since the editor has the old
+  engine compiled in.
+- The packaged game and non-editor builds link the scripts in as usual.
 
 ## Writing a script
 
@@ -296,6 +332,9 @@ the editor has keyboard focus, so click the Game view first.
 | `ctx.transform()` | This object's local transform: `getPos`, `setPos`, `getRot`, `setRot`, `setScale`, `setEulerAngles`, `translate`, `rotate`, `lookAt`. Looked up once per hook, then cached |
 | `ctx.destroy()` | Destroys this object and its children at the end of the gameplay step |
 | `ctx.emit(e)`, `ctx.enqueue(e)`, `ctx.on<E, &Script::method>()` | Events, see [Events.md](Events.md) |
+| `ctx.invoke(s, fn)`, `ctx.startCoroutine(...)`, `ctx.tweenPosition(...)` | Timers, coroutines and tweens owned by this object. See [Coroutines.md](Coroutines.md) |
+| `ctx.settings()` | Window mode, resolution, vsync, quality, volumes. See [Settings.md](Settings.md) |
+| `ctx.saves()` | Save slots: `save("slot1")`, `load("slot1")`, `list()`. `Prefs::setInt` etc. keep small values. See [SaveGame.md](SaveGame.md) |
 | `ctx.defer(fn)` | Runs `fn(Scene&)` once the current hooks finish. Captures must fit 64 bytes (no heap allocation) |
 | `ctx.get<T>()`, `ctx.tryGet<T>()`, `ctx.has<T>()`, `ctx.add<T>()` | Lower-level versions of the component calls. `get` asserts the component exists instead of returning `nullptr` |
 | `ctx.scene`, `ctx.self`, `ctx.registry()` | Full access to the `Scene`, this object's `entt::entity`, and the EnTT registry |

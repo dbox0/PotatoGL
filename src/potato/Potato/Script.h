@@ -17,10 +17,13 @@
 //   REGISTER_SCRIPT(Spinner);  // in the .cpp
 
 #include "engine/anim/AnimationSystem.h"
+#include "engine/app/Settings.h"
 #include "engine/core/Input.h"
+#include "engine/core/Prefs.h"
 #include "engine/physics/Physics.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Components.h"
+#include "engine/scene/SaveGame.h"
 #include "engine/scene/Transform.h"
 #include "engine/script/GameObject.h"
 #include "engine/script/ScriptContext.h"
@@ -32,3 +35,4 @@
 
 using potato::Time;
 namespace Math = potato::Math;
+using potato::Math::Ease;

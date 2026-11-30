@@ -1,5 +1,7 @@
 #include "SpriteMeta.h"
 
+#include "engine/core/Paths.h"
+
 #include <nlohmann/json.hpp>
 
 #include <fstream>
@@ -9,10 +11,10 @@ using json = nlohmann::ordered_json;
 SpriteMeta loadSpriteMeta(const std::string& file)
 {
     SpriteMeta meta;
-    std::ifstream in(spriteMetaPath(file));
-    if (!in)
+    std::string text;
+    if (!readFile(spriteMetaPath(file), text))
         return meta;
-    const json j = json::parse(in, nullptr, false);
+    const json j = json::parse(text, nullptr, false);
     if (!j.is_object())
         return meta;
     if (const auto border = j.find("border"); border != j.end() && border->is_array() && border->size() == 4) {

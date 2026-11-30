@@ -3,6 +3,7 @@
 #include "engine/app/Overlay.h"
 #include "editor/AnimationViewer.h"
 #include "editor/AnimatorPanel.h"
+#include "editor/BuildGamePanel.h"
 #include "editor/CanvasPanel.h"
 #include "editor/ConsolePanel.h"
 #include "editor/DebugPanel.h"
@@ -11,6 +12,7 @@
 #include "editor/InspectorPanel.h"
 #include "editor/PostProcessPanel.h"
 #include "editor/ShadowsPanel.h"
+#include "editor/ScriptRebuild.h"
 #include "editor/ProfilerPanel.h"
 #include "editor/ProjectPanel.h"
 #include "editor/SceneActions.h"
@@ -42,6 +44,8 @@ private:
     ProfilerPanel m_profilerPanel;
     PostProcessPanel m_postProcessPanel;
     ShadowsPanel m_shadowsPanel;
+    BuildGamePanel m_buildPanel;
+    ScriptRebuild m_scriptRebuild;
     ConsolePanel m_consolePanel;
     ProjectPanel m_projectPanel;
     SceneViewPanel m_sceneView;
@@ -102,12 +106,15 @@ private:
         OpenPrefab,
         ClosePrefab,
         Quit,
+        Restart,  // quit, then the launcher starts the rebuilt executable
     };
     Pending m_pending = Pending::None;
     std::string m_pendingScene;  // ref, for OpenScene and OpenPrefab
     bool m_pendingAfterSaveAs = false;
     bool m_quitAsked = false;
     bool m_quitNow = false;
+    bool m_restartNow = false;
+    std::string m_restartScene;  // ref of the scene to reopen after the restart
 
     // Files dropped on the window by the OS, imported at the next update()
     struct Drop
@@ -174,6 +181,9 @@ private:
     void openInputActions(const std::string& ref);
     void drawInputActions();
 
+    // Swaps in the rebuilt script library (Edit mode); see ScriptHotReload
+    void reloadScripts(const OverlayContext& context);
+
     void setStatus(std::string message);
     void updateTitle(const OverlayContext& context);
 
@@ -183,6 +193,14 @@ public:
 
     Editor(const Editor&) = delete;
     Editor& operator=(const Editor&) = delete;
+
+    // Lets File > Build Game package the game and Rebuild & Restart compile scripts; set by
+    // the launcher before init
+    void setBuildInfo(BuildGamePanel::BuildInfo info);
+    // After quitting: whether the launcher should start the executable again, and the scene
+    // (a ref, empty for the startup scene) to open then
+    bool restartRequested() const { return m_restartNow; }
+    const std::string& restartScene() const { return m_restartScene; }
 
     bool init(SDL_Window* window, SDL_GLContext context) override;
     void shutdown() override;

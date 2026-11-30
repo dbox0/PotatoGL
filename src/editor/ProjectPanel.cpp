@@ -12,6 +12,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cstdio>
 
@@ -52,8 +53,17 @@ void ProjectPanel::showInFileManager(const fs::path& file) const
     openExternally(fs::is_directory(file, ec) ? file : file.parent_path());
 }
 
-static ImU32 kindColor(AssetKind kind)
+// .h/.hpp/.inl next to their .cpp: same kind, told apart by colour and letter
+static bool isHeader(const fs::path& file)
 {
+    const fs::path ext = file.extension();
+    return ext == ".h" || ext == ".hpp" || ext == ".inl";
+}
+
+static ImU32 kindColor(AssetKind kind, const fs::path& file)
+{
+    if (kind == AssetKind::Script && isHeader(file))
+        return IM_COL32(170, 120, 230, 255);
     switch (kind) {
     case AssetKind::Scene:    return IM_COL32(96, 170, 110, 255);
     case AssetKind::Prefab:   return IM_COL32(80, 150, 230, 255);
@@ -78,7 +88,7 @@ static std::string kindTag(AssetKind kind, const fs::path& file)
     case AssetKind::Prefab:   return "PREFAB";
     case AssetKind::Material: return "MAT";
     case AssetKind::Font:     return "FONT";
-    case AssetKind::Script:   return "C++";
+    case AssetKind::Script:   return isHeader(file) ? "H" : "C++";
     case AssetKind::Shader:   return "GLSL";
     case AssetKind::AnimGraph: return "ANIM FSM";
     case AssetKind::InputActions: return "INPUT";
@@ -102,14 +112,24 @@ static void drawFolderIcon(ImDrawList* dl, ImVec2 min, ImVec2 max)
                       IM_COL32(222, 176, 88, 255), rounding);
 }
 
-static void drawFileIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, AssetKind kind, const std::string& tag)
+static void drawFileIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, AssetKind kind, const fs::path& file,
+                         const std::string& tag)
 {
     const float w = max.x - min.x, h = max.y - min.y;
     const ImVec2 a(min.x + w * 0.16f, min.y + h * 0.06f), b(max.x - w * 0.16f, max.y - h * 0.06f);
     const float rounding = w * 0.05f;
     dl->AddRectFilled(a, b, IM_COL32(58, 60, 66, 255), rounding);
     const float band = (b.y - a.y) * 0.3f;
-    dl->AddRectFilled(ImVec2(a.x, b.y - band), b, kindColor(kind), rounding, ImDrawFlags_RoundCornersBottom);
+    const ImU32 color = kindColor(kind, file);
+    dl->AddRectFilled(ImVec2(a.x, b.y - band), b, color, rounding, ImDrawFlags_RoundCornersBottom);
+    if (kind == AssetKind::Script) {
+        // A big letter above the band: h for headers, c for sources
+        const char* letter = isHeader(file) ? "h" : "c";
+        const float fontSize = (b.y - a.y - band) * 0.6f;
+        const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, letter);
+        dl->AddText(ImGui::GetFont(), fontSize,
+                    ImVec2((a.x + b.x - size.x) * 0.5f, a.y + (b.y - band - a.y - size.y) * 0.5f), color, letter);
+    }
     const ImVec2 size = ImGui::CalcTextSize(tag.c_str());
     dl->AddText(ImVec2((a.x + b.x - size.x) * 0.5f, b.y - band * 0.5f - size.y * 0.5f), IM_COL32(20, 20, 24, 255),
                 tag.c_str());
@@ -136,7 +156,7 @@ static void drawIcon(ImDrawList* dl, ImVec2 min, ImVec2 max, const fs::path& fil
             dl->AddImage(texture, a, b);
         return;
     }
-    drawFileIcon(dl, min, max, kind, kindTag(kind, file));
+    drawFileIcon(dl, min, max, kind, file, kindTag(kind, file));
 }
 
 // Fits text into width, ending in "..." if it has to be cut
@@ -401,7 +421,7 @@ void ProjectPanel::drawScriptPopup()
         if (const auto source = assetops::createScript(m_current, name, &error)) {
             m_rescan = true;
             select(assetops::toRef(*source));
-            std::printf("Created script %s. Rebuild the project to use it.\n", name.c_str());
+            std::printf("Created script %s. It's available once the scripts rebuild (see the menu bar).\n", name.c_str());
         } else {
             fail("Can't create script: " + error);
         }

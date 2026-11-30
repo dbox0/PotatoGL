@@ -10,13 +10,32 @@ ScriptRunner::~ScriptRunner()
         entry->disconnect(m_scene.registry(), *entry);
 }
 
-void ScriptRunner::registerAll()
+void ScriptRunner::registerAll(const std::vector<ScriptRegistration>& more)
 {
     std::vector<ScriptRegistration> registrations = scriptRegistrations();
+    registrations.insert(registrations.end(), more.begin(), more.end());
     std::sort(registrations.begin(), registrations.end(),
               [](const ScriptRegistration& a, const ScriptRegistration& b) { return a.name < b.name; });
     for (const ScriptRegistration& r : registrations)
         r.add(*this);
+}
+
+void ScriptRunner::clear()
+{
+    for (auto& entry : m_entries)
+        entry->disconnect(m_scene.registry(), *entry);
+    m_entries.clear();
+    m_anyPendingStart = false;
+    m_components.removeScripts();
+}
+
+std::vector<ScriptRunner::ScriptType> ScriptRunner::types() const
+{
+    std::vector<ScriptType> out;
+    out.reserve(m_entries.size());
+    for (const auto& entry : m_entries)
+        out.push_back({entry->type, entry->id});
+    return out;
 }
 
 void ScriptRunner::runStarts()

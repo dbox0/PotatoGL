@@ -664,6 +664,7 @@ void InspectorPanel::drawHeader(const ComponentRegistry& components)
                     setOnAll(*tagInfo, field, tag);
             };
             item(TagsAndLayers::Untagged);
+            item(TagsAndLayers::EditorOnly);
             for (const std::string& tag : settings.tags)
                 item(tag);
             ImGui::Separator();
@@ -724,6 +725,9 @@ void InspectorPanel::drawTagsAndLayers()
     char untagged[] = "Untagged";
     ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
     ImGui::InputText("##untagged", untagged, sizeof(untagged));
+    char editorOnly[] = "EditorOnly";
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::InputText("##editoronly", editorOnly, sizeof(editorOnly));
     ImGui::EndDisabled();
     std::size_t removed = SIZE_MAX;
     for (std::size_t i = 0; i < settings.tags.size(); ++i) {

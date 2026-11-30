@@ -1,5 +1,7 @@
 #include "Shader.h"
 
+#include "engine/core/Paths.h"
+
 #include <glm/gtc/type_ptr.hpp>
 
 #include <cstdio>
@@ -7,14 +9,12 @@
 #include <optional>
 #include <sstream>
 
-static std::optional<std::string> readFile(const std::string& path)
+static std::optional<std::string> readText(const std::string& path)
 {
-    std::ifstream f(path);
-    if (!f)
+    std::string text;
+    if (!readFile(path, text))
         return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+    return text;
 }
 
 static std::filesystem::file_time_type modifiedTime(const std::string& path)
@@ -48,7 +48,7 @@ static bool expandIncludes(std::string& source, const std::filesystem::path& dir
             return false;
         }
         const std::string file = (dir / line.substr(open + 1, close - open - 1)).string();
-        std::optional<std::string> included = readFile(file);
+        std::optional<std::string> included = readText(file);
         if (!included) {
             error = "Failed to open included " + file;
             return false;
@@ -64,7 +64,7 @@ static bool expandIncludes(std::string& source, const std::filesystem::path& dir
 
 static GLuint compileShader(GLenum type, const std::string& path, std::string& error, Includes& includes)
 {
-    std::optional<std::string> src = readFile(path);
+    std::optional<std::string> src = readText(path);
     if (!src) {
         error = "Failed to open " + path;
         return 0;

@@ -10,6 +10,7 @@ class CameraController;
 class ComponentRegistry;
 class Renderer;
 class Scene;
+class ScriptHotReload;
 class UIRenderer;
 
 struct OverlayContext
@@ -23,6 +24,7 @@ struct OverlayContext
     ComponentRegistry& components;
     PlayMode& playMode;
     bool& animationPreview;  // Animators play in Edit mode; nothing is saved or recorded
+    ScriptHotReload& scriptReload;  // see available(): only editor builds with a script library
 };
 
 // Optional UI that owns the window (the editor). App works without one.
