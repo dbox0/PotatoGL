@@ -40,7 +40,7 @@ struct Painter
     }
 
     // Clipped to the near side, so lines through the camera don't wrap around
-    void line(const glm::vec3& a, const glm::vec3& b, ImU32 color) const
+    void line(const glm::vec3& a, const glm::vec3& b, ImU32 color, float thickness = 1.5f) const
     {
         glm::vec4 ca = view.viewProj * glm::vec4(a, 1.0f);
         glm::vec4 cb = view.viewProj * glm::vec4(b, 1.0f);
@@ -50,7 +50,7 @@ struct Painter
             ca = glm::mix(ca, cb, (MinW - ca.w) / (cb.w - ca.w));
         else if (cb.w < MinW)
             cb = glm::mix(cb, ca, (MinW - cb.w) / (ca.w - cb.w));
-        drawList->AddLine(toScreen(ca), toScreen(cb), color, 1.5f);
+        drawList->AddLine(toScreen(ca), toScreen(cb), color, thickness);
     }
 
     void circle(const glm::vec3& center, const glm::vec3& axisA, const glm::vec3& axisB, float radius,
@@ -307,6 +307,13 @@ void SceneGizmos::draw(ImDrawList* drawList, const Scene& scene, const Selection
         icon(e, world, IconKind::Spot, iconColor(light.color));
     for (const auto [e, world, camera] : registry.view<WorldTransform, CameraComponent>().each())
         icon(e, world, IconKind::Camera, CameraColor);
+}
+
+void SceneGizmos::drawLines(ImDrawList* drawList, const View& view, const std::vector<PhysicsDebugLine>& lines)
+{
+    const Painter painter{drawList, view};
+    for (const PhysicsDebugLine& l : lines)
+        painter.line(l.from, l.to, l.color, 1.0f);
 }
 
 entt::entity SceneGizmos::pick(const glm::vec2& mouse) const

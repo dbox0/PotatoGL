@@ -6,6 +6,7 @@
 #include <vector>
 
 class Scene;
+struct PhysicsDebugLine;
 class Selection;
 struct ImDrawList;
 
@@ -32,6 +33,8 @@ public:
     };
 
     void draw(ImDrawList* drawList, const Scene& scene, const Selection& selection, const View& view);
+    // World-space lines from PhysicsWorld::debugDraw, clipped at the near plane like the rest
+    static void drawLines(ImDrawList* drawList, const View& view, const std::vector<PhysicsDebugLine>& lines);
     // Icon under the mouse from the last draw(), entt::null if none
     entt::entity pick(const glm::vec2& mouse) const;
 };

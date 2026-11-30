@@ -92,9 +92,18 @@ void SceneViewPanel::draw(const OverlayContext& context, EditHistory& history, S
         drawList->PushClipRect(ImVec2(m_view.imageX(), m_view.imageY()),
                                ImVec2(m_view.imageX() + m_view.imageWidth(), m_view.imageY() + m_view.imageHeight()),
                                true);
-        m_gizmos.draw(drawList, context.scene, selection,
-                      {camera.getProjection() * camera.getView(), {m_view.imageX(), m_view.imageY()},
-                       {m_view.imageWidth(), m_view.imageHeight()}, gameAspect});
+        const SceneGizmos::View gizmoView{camera.getProjection() * camera.getView(),
+                                          {m_view.imageX(), m_view.imageY()},
+                                          {m_view.imageWidth(), m_view.imageHeight()},
+                                          gameAspect};
+        if (m_physicsDebug) {
+            if (PhysicsWorld* physics = context.scene.registry().ctx().find<PhysicsWorld>()) {
+                m_physicsLines.clear();
+                physics->debugDraw(m_physicsSettings, camera.getTransform().getPos(), m_physicsLines);
+                SceneGizmos::drawLines(drawList, gizmoView, m_physicsLines);
+            }
+        }
+        m_gizmos.draw(drawList, context.scene, selection, gizmoView);
         drawList->PopClipRect();
 
         drawToolbar(context);
@@ -154,6 +163,40 @@ void SceneViewPanel::drawToolbar(const OverlayContext& context)
         ImGui::PopStyleColor();
     ImGui::SetItemTooltip(editing ? "Play Animators in Edit mode; off returns them to the bind pose"
                                   : "Animators play while the game runs");
+
+    // Physics debug view: the button toggles it, the arrow next to it picks what's drawn
+    ImGui::SameLine();
+    const bool available = PhysicsWorld::debugDrawAvailable();
+    const bool drawing = available && m_physicsDebug;
+    if (drawing)
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.45f, 0.8f, 1.0f));
+    ImGui::BeginDisabled(!available);
+    if (ImGui::SmallButton("Physics"))
+        m_physicsDebug = !m_physicsDebug;
+    ImGui::EndDisabled();
+    if (drawing)
+        ImGui::PopStyleColor();
+    ImGui::SetItemTooltip(available ? "Draw Jolt's bodies over the scene" : "Built without Jolt's debug renderer");
+    ImGui::SameLine(0.0f, 1.0f);
+    ImGui::BeginDisabled(!available);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 0.0f));  // SmallButton height
+    if (ImGui::ArrowButton("##PhysicsDebugOptions", ImGuiDir_Down))
+        ImGui::OpenPopup("PhysicsDebugOptions");
+    ImGui::PopStyleVar();
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("PhysicsDebugOptions")) {
+        PhysicsDebugSettings& s = m_physicsSettings;
+        ImGui::Checkbox("Shapes", &s.shapes);
+        ImGui::Checkbox("Triggers", &s.triggers);
+        ImGui::Checkbox("Sleep colors", &s.sleepColors);
+        ImGui::SetItemTooltip("Static grey, kinematic green, awake yellow, asleep red");
+        ImGui::Checkbox("Bounding boxes", &s.boundingBoxes);
+        ImGui::Checkbox("Center of mass", &s.centerOfMass);
+        ImGui::Checkbox("Velocities", &s.velocities);
+        ImGui::Checkbox("Contacts", &s.contacts);
+        ImGui::SetItemTooltip("Point and normal of each touching pair (Play mode)");
+        ImGui::EndPopup();
+    }
 }
 
 void SceneViewPanel::setPrefab(const std::string& name, bool dirty)

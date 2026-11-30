@@ -160,6 +160,24 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&CapsuleCollider::height>("height", 0.01f)
         .field<&CapsuleCollider::isTrigger>("isTrigger");
     components.add<Layer>("Layer").field<&Layer::index>("index", 0.1f);
+    components.add<Rigidbody>("Rigidbody")
+        .field<&Rigidbody::mass>("mass", 0.01f)
+        .field<&Rigidbody::linearDamping>("linearDamping", 0.01f)
+        .field<&Rigidbody::angularDamping>("angularDamping", 0.01f)
+        .field<&Rigidbody::useGravity>("useGravity")
+        .field<&Rigidbody::isKinematic>("isKinematic")
+        .field<&Rigidbody::interpolate>("interpolate")
+        .field<&Rigidbody::collisionDetection>("collisionDetection")
+        .options({"Discrete", "Continuous"})
+        .field<&Rigidbody::freezePositionX>("freezePositionX")
+        .field<&Rigidbody::freezePositionY>("freezePositionY")
+        .field<&Rigidbody::freezePositionZ>("freezePositionZ")
+        .field<&Rigidbody::freezeRotationX>("freezeRotationX")
+        .field<&Rigidbody::freezeRotationY>("freezeRotationY")
+        .field<&Rigidbody::freezeRotationZ>("freezeRotationZ");
+    components.add<PhysicsMaterial>("PhysicsMaterial")
+        .field<&PhysicsMaterial::friction>("friction", 0.01f)
+        .field<&PhysicsMaterial::bounciness>("bounciness", 0.01f);
 
     components.add<DirectionalLight>("DirectionalLight")
         .field<&DirectionalLight::color>("color", 0.01f).color()

@@ -126,6 +126,28 @@ public:
         return out;
     }
 
+    // --- Rigidbody of this object (see PhysicsWorld). Apply forces in onFixedUpdate: a
+    // Force lasts one step, and frames can run zero or several steps. ---
+
+    PhysicsWorld& physics() const { return scene.registry().ctx().get<PhysicsWorld>(); }
+    glm::vec3 velocity() const { return physics().velocity(self); }
+    void setVelocity(const glm::vec3& v) const { physics().setVelocity(self, v); }
+    glm::vec3 angularVelocity() const { return physics().angularVelocity(self); }
+    void setAngularVelocity(const glm::vec3& v) const { physics().setAngularVelocity(self, v); }
+    void addForce(const glm::vec3& force, physics::ForceMode mode = physics::ForceMode::Force) const
+    {
+        physics().addForce(self, force, mode);
+    }
+    void addForceAtPosition(const glm::vec3& force, const glm::vec3& point,
+                            physics::ForceMode mode = physics::ForceMode::Force) const
+    {
+        physics().addForceAtPosition(self, force, point, mode);
+    }
+    void addTorque(const glm::vec3& torque, physics::ForceMode mode = physics::ForceMode::Force) const
+    {
+        physics().addTorque(self, torque, mode);
+    }
+
     // --- Lower level: the raw registry, for the calling object ---
 
     template<typename T>

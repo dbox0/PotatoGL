@@ -166,3 +166,12 @@ public:
         });
     }
 };
+
+// What onCollisionEnter / Stay / Exit get about the other body (see CollisionEvent)
+struct Collision
+{
+    GameObject other;  // the object owning the other body: its Rigidbody's, or the static collider's
+    glm::vec3 point = glm::vec3(0.0f);   // latest contact, world space; zero on Exit
+    glm::vec3 normal = glm::vec3(0.0f);  // from other towards this object; zero on Exit
+    glm::vec3 relativeVelocity = glm::vec3(0.0f);  // this object's minus other's, at the point
+};

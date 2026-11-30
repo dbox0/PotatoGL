@@ -13,6 +13,7 @@ include(FetchContent)
 
 option(POTATO_BUILD_EDITOR "Build the ImGui editor; games open it on their project" ON)
 option(POTATO_BUILD_SAMPLES "Build the sample games in samples/" ${PROJECT_IS_TOP_LEVEL})
+option(POTATO_BUILD_TESTS "Build the headless tests in tests/ (run with ctest)" OFF)
 
 # SDL3 and glm use an installed package if found, otherwise they are downloaded.
 # A downloaded SDL3 is built static so no DLL has to sit next to the executable.
@@ -62,7 +63,43 @@ FetchContent_Declare(EnTT
 FetchContent_Declare(json
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 
-FetchContent_MakeAvailable(SDL3 glm cgltf ufbx stb EnTT json)
+# Jolt Physics. Its CMakeLists lives in Build/. Only the library: no samples, tests or viewer.
+# The debug renderer (JPH_DEBUG_RENDERER) is compiled in with the editor, which draws it in
+# the Scene view, and left out of player-only builds. Floating point stays strict: Jolt
+# breaks under -ffast-math.
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "")
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "")
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "")
+set(TARGET_SAMPLES OFF CACHE BOOL "")
+set(TARGET_VIEWER OFF CACHE BOOL "")
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "")
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "")
+set(DOUBLE_PRECISION OFF CACHE BOOL "")
+set(CPP_RTTI_ENABLED ON CACHE BOOL "")
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "")
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "")
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "")
+# Jolt gates its debug renderer on its own config names (Debug, Release), which miss
+# RelWithDebInfo; the "distribution" switch turns it on for every config instead.
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DISTRIBUTION ${POTATO_BUILD_EDITOR} CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "")
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "")
+set(ENABLE_INSTALL OFF CACHE BOOL "")
+# No GPU compute backends: they pull in Vulkan / DirectX / Metal
+set(JPH_USE_VK OFF CACHE BOOL "")
+set(JPH_USE_DX12 OFF CACHE BOOL "")
+set(JPH_USE_MTL OFF CACHE BOOL "")
+set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "")
+# The default x86 instruction sets (AVX2, FMA, F16C, LZCNT, BMI) are all on Haswell, the
+# minimum target; they're compiled into the engine too, since Jolt exports them.
+FetchContent_Declare(JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG v5.7.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR Build)
+
+FetchContent_MakeAvailable(SDL3 glm cgltf ufbx stb EnTT json JoltPhysics)
 
 # LTO for optimized builds, so script hooks inline into the runner's loops across files.
 # Set after the dependencies so only targets defined below get it.
@@ -167,6 +204,7 @@ add_library(PotatoEngine STATIC
         src/engine/core/Paths.h
         src/engine/physics/Physics.cpp
         src/engine/physics/Physics.h
+        src/engine/physics/PhysicsWorld.cpp
         src/engine/reflect/ComponentRegistry.h
         src/engine/gfx/DrawCommand.h
         src/engine/gfx/DrawData.h
@@ -234,7 +272,10 @@ add_library(PotatoEngine STATIC
         src/engine/ui/UiText.h)
 add_library(Potato::Engine ALIAS PotatoEngine)
 target_include_directories(PotatoEngine PUBLIC src src/potato)
-target_link_libraries(PotatoEngine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json)
+target_link_libraries(PotatoEngine PUBLIC glad EnTT::EnTT SDL3::SDL3 glm::glm Potato::Math Potato::Core PRIVATE cgltf ufbx stb_image nlohmann_json::nlohmann_json Jolt)
+# Jolt's headers as system headers, so the engine's warning flags skip them. Its compile
+# definitions and instruction-set flags still come through the Jolt target.
+target_include_directories(PotatoEngine SYSTEM PRIVATE ${joltphysics_SOURCE_DIR})
 target_compile_features(PotatoEngine PUBLIC cxx_std_20)
 # Debug and editor builds read the engine's shaders and built-in assets from the source tree,
 # so shader edits hot reload. Games do the same for their project (potato_add_game).
@@ -307,4 +348,12 @@ include(cmake/PotatoGame.cmake)
 
 if(POTATO_BUILD_SAMPLES)
     add_subdirectory(samples/Sandbox)
+endif()
+
+if(POTATO_BUILD_TESTS)
+    enable_testing()
+    add_executable(PhysicsTests tests/PhysicsTests.cpp)
+    target_link_libraries(PhysicsTests PRIVATE PotatoEngine)
+    target_compile_options(PhysicsTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME PhysicsTests COMMAND PhysicsTests)
 endif()

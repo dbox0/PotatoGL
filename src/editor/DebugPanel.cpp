@@ -4,9 +4,11 @@
 
 #include "engine/app/CameraController.h"
 #include "engine/app/Overlay.h"
+#include "engine/physics/Physics.h"
 #include "engine/render/Renderer.h"
 #include "engine/render/UIRenderer.h"
 #include "engine/scene/Camera.h"
+#include "engine/scene/Scene.h"
 
 #include <glad/gl.h>
 #include <imgui.h>
@@ -105,6 +107,14 @@ void DebugPanel::draw(const OverlayContext& context)
             ImGui::SetItemTooltip("Size on screen (radius over half the view height) under which an Animator updates every 2nd frame");
             ImGui::DragFloat("Quarter Rate Below", &settings.quarterRateBelow, 0.001f, 0.0f, 1.0f, "%.3f");
             ImGui::EndDisabled();
+        }
+        if (const PhysicsWorld* physics = context.scene.registry().ctx().find<PhysicsWorld>();
+            physics && ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const PhysicsStats stats = physics->stats();
+            ImGui::Text("Bodies %zu   awake %zu   touching pairs %zu", stats.bodies, stats.activeBodies,
+                        stats.contactPairs);
+            ImGui::Text("Last step %.2f ms", stats.stepMs);
+            ImGui::SetItemTooltip("Sync, Jolt update, write back and events of the last fixed step (Play mode)");
         }
         if (ImGui::CollapsingHeader("UI", ImGuiTreeNodeFlags_DefaultOpen)) {
             const UIRenderer::Stats ui = context.ui.frameStats();

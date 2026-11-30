@@ -10,8 +10,9 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
 - glTF (`.gltf`/`.glb`) via cgltf, FBX/OBJ via ufbx, images via stb_image
 - Gameplay as C++ systems, plus Unity-style scripts stored as components
   (see [docs/Scripting.md](docs/Scripting.md))
-- Box, sphere and capsule colliders with raycasts, overlap queries and trigger hooks
-  (see [docs/Physics.md](docs/Physics.md)); no simulation yet
+- Physics on [Jolt](https://github.com/jrouwe/JoltPhysics): box, sphere and capsule
+  colliders, Rigidbodies (dynamic, kinematic), raycasts, overlap queries, trigger and
+  collision hooks, and a physics debug view in the editor (see [docs/Physics.md](docs/Physics.md))
 - Skeletal animation: GPU skinning, Unity-style Animator Controllers (state machines,
   blend trees, layers with masks, clip events, root motion, IK goals), with an Animator
   window and an Animation Viewer / Poser (see [docs/Animation.md](docs/Animation.md))
@@ -41,13 +42,15 @@ cmake --build build-debug
 ```
 
 SDL3 and glm are used from the system if installed, otherwise downloaded and built
-(SDL3 then links statically). cgltf, ufbx, stb, EnTT and Dear ImGui are always
-downloaded. glad is pre-generated in `src/third_party/glad`, so Python is not needed.
+(SDL3 then links statically). cgltf, ufbx, stb, EnTT, Jolt and Dear ImGui are always
+downloaded. Jolt is built for AVX2/FMA (Haswell and newer, the minimum target anyway).
+glad is pre-generated in `src/third_party/glad`, so Python is not needed.
 
 | CMake option | Default | Effect |
 | --- | --- | --- |
 | `POTATO_BUILD_EDITOR` | `ON` | Games open the ImGui editor on their project. `OFF` builds players only and drops ImGui entirely (not even downloaded). |
 | `POTATO_BUILD_SAMPLES` | `ON` when top level | Builds `samples/Sandbox`. |
+| `POTATO_BUILD_TESTS` | `OFF` | Builds the headless tests in `tests/`; run them with `ctest`. |
 
 The engine's `shaders/` and built-in `assets/` (fonts, UI prefabs) and the game's
 `assets/` are copied next to the executable on every build and loaded relative to it.

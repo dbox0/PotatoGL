@@ -162,7 +162,10 @@ void App::updateGameplay(float dt)
             m_game->fixedUpdate(context, step);
         m_scripts->fixedUpdate(step);
         m_scene.updateWorldTransforms();
-        m_scripts->triggers(m_scene.registry().ctx().get<PhysicsWorld>().step(m_scene));
+        PhysicsWorld& physics = m_scene.registry().ctx().get<PhysicsWorld>();
+        physics.step(m_scene, step);
+        m_scripts->triggers(physics.triggerEvents());
+        m_scripts->collisions(physics.collisionEvents());
         m_scene.destroyDead();
         m_fixedAccumulator -= step;
     }
@@ -453,6 +456,14 @@ void App::run()
             m_uiBars.update(m_scene, dt, m_playMode == PlayMode::Play);
 
         scene.updateWorldTransforms();
+        // Colliders follow the scene between steps, so queries and the debug view see them.
+        // Rendering then shows interpolated Rigidbodies (WorldTransform only).
+        if (PhysicsWorld* physics = scene.registry().ctx().find<PhysicsWorld>()) {
+            const bool simulating = m_playMode == PlayMode::Play;
+            physics->syncFrame(scene, simulating);
+            if (simulating)
+                physics->interpolate(scene, m_fixedAccumulator / potato::Time::fixedDeltaTime());
+        }
         resolveUiImages(m_scene);
         {
             GpuScope scope(profiler, "Sync instances");

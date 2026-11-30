@@ -244,8 +244,9 @@ struct ScriptComponent
     std::string script;
 };
 
-// Colliders are in the object's local space and scale with it. No simulation yet: they
-// answer queries (engine/physics/Physics.h) and drive triggers.
+// Colliders are in the object's local space and scale with it (engine/physics/Physics.h).
+// Without a Rigidbody on the object or an ancestor they're static: solid for rigidbodies,
+// hit by queries, and they still move when their Transform does.
 struct BoxCollider
 {
     glm::vec3 center = glm::vec3(0.0f);
@@ -269,7 +270,45 @@ struct CapsuleCollider
     bool isTrigger = false;
 };
 
-struct Rigidbody{};
+enum class CollisionDetection : std::uint8_t
+{
+    Discrete,    // checked at each step's end position: fast, can tunnel through thin colliders
+    Continuous,  // swept between steps (Jolt LinearCast): for fast, small objects
+};
+
+// Simulated by Jolt. Its body is made of the solid colliders on this object and on its
+// descendants that have no Rigidbody of their own. Dynamic bodies write their pose back to
+// the Transform after each fixed step (in world space: a moving parent doesn't carry them);
+// kinematic ones follow the Transform and push dynamic ones out of the way.
+// Setting the Transform of a dynamic body teleports it and keeps its velocity.
+// Velocity, forces and impulses go through PhysicsWorld (ScriptContext::addForce, ...).
+struct Rigidbody
+{
+    float mass = 1.0f;               // kg
+    float linearDamping = 0.05f;     // per second, 0 = none
+    float angularDamping = 0.05f;
+    bool useGravity = true;
+    bool isKinematic = false;
+    bool interpolate = true;         // render between the last two steps (one step behind, smooth)
+    CollisionDetection collisionDetection = CollisionDetection::Discrete;
+    // World axes. Freezing all six makes it kinematic.
+    bool freezePositionX = false;
+    bool freezePositionY = false;
+    bool freezePositionZ = false;
+    bool freezeRotationX = false;
+    bool freezeRotationY = false;
+    bool freezeRotationZ = false;
+};
+
+// Surface of the body this object owns: its static colliders' body, or its Rigidbody's.
+// Without one: friction 0.6, bounciness 0. Two bodies touching use the geometric mean of
+// their frictions and the larger bounciness.
+struct PhysicsMaterial
+{
+    float friction = 0.6f;
+    float bounciness = 0.0f;  // restitution, 0-1
+};
+
 struct CharacterController{};
 
 struct AudioListener{};
@@ -277,7 +316,8 @@ struct AudioSource{};
 
 struct Tag{};
 
-// For layer masks in physics queries; without one an object is on layer 0
+// For layer masks in physics queries and PhysicsWorld::setLayerCollision; without one an
+// object is on layer 0. A Rigidbody's body collides with the layer of the Rigidbody's object.
 struct Layer
 {
     int index = 0;  // 0-31

@@ -22,6 +22,10 @@
 //   void onTriggerEnter(ScriptContext&, GameObject other);  a trigger collider of either
 //   void onTriggerStay(ScriptContext&, GameObject other);   object started, keeps, or
 //   void onTriggerExit(ScriptContext&, GameObject other);   stopped touching the other's colliders
+//   void onCollisionEnter(ScriptContext&, const Collision&);  this object's body (its Rigidbody's or its
+//   void onCollisionStay(ScriptContext&, const Collision&);   static colliders') started, keeps, or
+//   void onCollisionExit(ScriptContext&, const Collision&);   stopped touching another body. Needs a
+//                                                              dynamic Rigidbody on one of the two.
 // The update hooks may also take the step as a second parameter, (ScriptContext&, float dt);
 // it's the same value as Time::deltaTime().
 // Optional statics:
@@ -52,6 +56,12 @@ template<typename T>
 concept HasOnTriggerStay = requires(T& t, ScriptContext& c, GameObject o) { t.onTriggerStay(c, o); };
 template<typename T>
 concept HasOnTriggerExit = requires(T& t, ScriptContext& c, GameObject o) { t.onTriggerExit(c, o); };
+template<typename T>
+concept HasOnCollisionEnter = requires(T& t, ScriptContext& c, const Collision& o) { t.onCollisionEnter(c, o); };
+template<typename T>
+concept HasOnCollisionStay = requires(T& t, ScriptContext& c, const Collision& o) { t.onCollisionStay(c, o); };
+template<typename T>
+concept HasOnCollisionExit = requires(T& t, ScriptContext& c, const Collision& o) { t.onCollisionExit(c, o); };
 
 template<typename T>
 constexpr int scriptOrder()
@@ -78,6 +88,7 @@ private:
         HookFn lateUpdate = nullptr;
         void (*start)(Scene&, entt::entity) = nullptr;
         void (*trigger)(Scene&, const TriggerEvent&) = nullptr;
+        void (*collision)(Scene&, const CollisionEvent&) = nullptr;
         void (*disconnect)(entt::registry&, Entry&) = nullptr;
         std::vector<entt::entity> pendingStart;
         bool* anyPendingStart = nullptr;
@@ -137,8 +148,9 @@ public:
     void update(float dt)      { run(&Entry::update, dt); }
     void fixedUpdate(float dt) { run(&Entry::fixedUpdate, dt); }
     void lateUpdate(float dt)  { run(&Entry::lateUpdate, dt); }
-    // A fixed step's trigger events, from PhysicsWorld::step
+    // A fixed step's trigger and collision events, from PhysicsWorld::step
     void triggers(const std::vector<TriggerEvent>& events);
+    void collisions(const std::vector<CollisionEvent>& events);
 };
 
 template<typename T>
@@ -209,6 +221,33 @@ ComponentInfo& ScriptRunner::add(std::string name, int order)
             case TriggerPhase::Exit:
                 if constexpr (HasOnTriggerExit<T>)
                     script->onTriggerExit(ctx, other);
+                break;
+            }
+        };
+    }
+    if constexpr (HasOnCollisionEnter<T> || HasOnCollisionStay<T> || HasOnCollisionExit<T>) {
+        entry->collision = [](Scene& scene, const CollisionEvent& event) {
+            entt::registry& registry = scene.registry();
+            if (!registry.valid(event.self) || registry.all_of<Disabled>(event.self))
+                return;
+            T* script = registry.try_get<T>(event.self);
+            if (!script)
+                return;
+            ScriptContext ctx{scene, event.self};
+            const Collision collision{GameObject(scene, event.other), event.point, event.normal,
+                                      event.relativeVelocity};
+            switch (event.phase) {
+            case ContactPhase::Enter:
+                if constexpr (HasOnCollisionEnter<T>)
+                    script->onCollisionEnter(ctx, collision);
+                break;
+            case ContactPhase::Stay:
+                if constexpr (HasOnCollisionStay<T>)
+                    script->onCollisionStay(ctx, collision);
+                break;
+            case ContactPhase::Exit:
+                if constexpr (HasOnCollisionExit<T>)
+                    script->onCollisionExit(ctx, collision);
                 break;
             }
         };

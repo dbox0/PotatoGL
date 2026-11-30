@@ -106,12 +106,16 @@ All hooks are optional. A type without a hook gets no loop for it.
 | `void onTriggerEnter(ScriptContext&, GameObject other)` | A trigger collider of this object or `other` started touching the other's colliders | `OnTriggerEnter` |
 | `void onTriggerStay(ScriptContext&, GameObject other)` | Every fixed step they keep touching | `OnTriggerStay` |
 | `void onTriggerExit(ScriptContext&, GameObject other)` | They stopped touching; `other` may be destroyed already | `OnTriggerExit` |
+| `void onCollisionEnter(ScriptContext&, const Collision&)` | This object's body started touching another body (one of them a dynamic `Rigidbody`) | `OnCollisionEnter` |
+| `void onCollisionStay(ScriptContext&, const Collision&)` | Every fixed step they keep touching while awake | `OnCollisionStay` |
+| `void onCollisionExit(ScriptContext&, const Collision&)` | They stopped touching; `collision.other` may be destroyed already | `OnCollisionExit` |
 
 The three update hooks can also take the step as a second parameter,
 `onUpdate(ScriptContext& ctx, float dt)`. `dt` is the same value as `Time::deltaTime()`.
 
-Objects that are inactive (tagged `Disabled`, see `setActive`) are skipped by every update
-and trigger hook. Colliders, raycasts and triggers are covered in [Physics.md](Physics.md).
+Objects that are inactive (tagged `Disabled`, see `setActive`) are skipped by every update,
+trigger and collision hook. Colliders, Rigidbodies, raycasts, triggers and collisions are
+covered in [Physics.md](Physics.md).
 
 Execution order between script types comes from an optional `static constexpr int order`
 on the struct. Lower runs first, default 0. Types with the same order run by name.
