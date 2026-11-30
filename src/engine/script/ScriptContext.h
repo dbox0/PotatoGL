@@ -9,6 +9,8 @@
 #include "engine/script/EventListeners.h"
 #include "engine/script/GameObject.h"
 
+#include <Potato/Core/Time.h>
+
 #include <string>
 #include <string_view>
 #include <utility>
@@ -148,6 +150,20 @@ public:
         physics().addTorque(self, torque, mode);
     }
 
+    // --- CharacterController of this object (see PhysicsWorld::moveCharacter) ---
+
+    // Moves by motion (world space, m) now, sliding along what it hits; no gravity.
+    // Returns CollisionFlags bits. The controller's isGrounded, velocity etc. follow.
+    std::uint8_t move(const glm::vec3& motion) const
+    {
+        return physics().moveCharacter(scene, self, motion, potato::Time::deltaTime());
+    }
+    // Moves at speed (m/s) horizontally and falls with gravity; returns isGrounded
+    bool simpleMove(const glm::vec3& speed) const
+    {
+        return physics().simpleMoveCharacter(scene, self, speed, potato::Time::deltaTime());
+    }
+
     // --- Lower level: the raw registry, for the calling object ---
 
     template<typename T>
@@ -173,6 +189,16 @@ public:
         return *m_transform;
     }
     const Input& input() { return scene.registry().ctx().get<Input>(); }
+
+    // An Input Action of the PlayerInput on this object (or its nearest ancestor with one,
+    // else the scene's first): "Jump" in its current map, or "Map/Jump". Reads zero if
+    // there's no such action. See engine/input/InputActions.h.
+    const InputActionState& action(std::string_view name)
+    {
+        const PlayerInput* player = findPlayerInput(scene, self);
+        return player ? player->action(name) : noInputAction();
+    }
+    PlayerInput* playerInput() { return findPlayerInput(scene, self); }
 
     void destroy() { scene.registry().emplace_or_replace<Dead>(self); }
 

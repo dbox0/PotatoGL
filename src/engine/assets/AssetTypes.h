@@ -26,6 +26,7 @@ enum class AssetKind
     Script,
     Shader,
     Font,
+    InputActions,  // .inputactions
     Other,
 };
 

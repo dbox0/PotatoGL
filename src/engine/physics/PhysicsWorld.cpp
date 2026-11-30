@@ -19,6 +19,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
@@ -471,6 +472,40 @@ struct Command
     physics::ForceMode mode = physics::ForceMode::Force;
 };
 
+// A CharacterController's CharacterVirtual. The values it was built from are compared
+// between syncs like a body's Signature; position is where it was last put.
+struct CharacterRecord
+{
+    JPH::Ref<JPH::CharacterVirtual> character;
+    Signature signature;
+    glm::vec3 pos{0.0f};
+    float bottomY = 0.0f;  // centres of the capsule's caps, relative to pos
+    float topY = 0.0f;
+    float stepOffset = 0.0f;
+    int layer = 0;
+    bool seen = false;
+};
+
+// The character's own object and its descendants: their colliders are part of it
+class IgnoreOwnBodies final : public JPH::BodyFilter
+{
+public:
+    const entt::registry* registry = nullptr;
+    entt::entity self = entt::null;
+
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+        entt::entity e = entityFrom(body.GetUserData());
+        for (int depth = 0; depth < 256 && e != entt::null && registry->valid(e); ++depth) {
+            if (e == self)
+                return false;
+            const Relationship* rel = registry->try_get<Relationship>(e);
+            e = rel ? rel->parent : entt::null;
+        }
+        return true;
+    }
+};
+
 struct Hit
 {
     entt::entity entity = entt::null;
@@ -498,6 +533,7 @@ struct PhysicsWorld::Impl
     std::vector<CollisionEvent> collisionEvents;
     std::vector<CollisionEvent> pendingExits;  // bodies removed between steps
     std::vector<Command> commands;
+    std::unordered_map<entt::entity, CharacterRecord> characters;
 
     // Scratch, kept between syncs so they don't reallocate
     std::unordered_map<std::uint64_t, Bucket> buckets;
@@ -528,6 +564,7 @@ struct PhysicsWorld::Impl
             bodies.RemoveBody(record.id);
             bodies.DestroyBody(record.id);
         }
+        characters.clear();  // removes their inner bodies
         system.reset();
         releaseRuntime();
     }
@@ -915,6 +952,8 @@ struct PhysicsWorld::Impl
             followScene(registry, record, mode, pos, rot, dt);
         }
 
+        syncCharacters(registry);
+
         stale.clear();
         for (const auto& [key, record] : records) {
             if (!record.seen)
@@ -924,6 +963,147 @@ struct PhysicsWorld::Impl
             removeBody(key);
         if (created > 64)
             system->OptimizeBroadPhase();
+    }
+
+    // --- Character controllers ---
+
+    void buildCharacterSignature(const entt::registry& registry, entt::entity e, const CharacterController& cc,
+                                 const physics::WorldShape& shape, const glm::vec3& pos, Signature& sig) const
+    {
+        sig.clear();
+        sig.ids.push_back(static_cast<std::uint32_t>(layerOf(registry, e)));
+        const glm::vec3 offset = shape.center - pos;
+        sig.values.insert(sig.values.end(), {shape.radius, shape.halfHeight, offset.x, offset.y, offset.z,
+                                             cc.slopeLimit, cc.stepOffset, cc.skinWidth, cc.pushStrength});
+    }
+
+    void createCharacter(const entt::registry& registry, entt::entity e, const CharacterController& cc,
+                         const physics::WorldShape& shape, const glm::vec3& pos)
+    {
+        const float radius = std::max(shape.radius, MinRadius);
+        JPH::Ref<JPH::Shape> leaf;
+        if (shape.halfHeight > MinCapsuleHalfHeight)
+            leaf = new JPH::CapsuleShape(shape.halfHeight, radius);
+        else
+            leaf = new JPH::SphereShape(radius);
+        leaf->SetUserData(entityData(e));
+        const glm::vec3 offset = shape.center - pos;
+        JPH::Ref<JPH::Shape> placed = new JPH::RotatedTranslatedShape(toJolt(offset), JPH::Quat::sIdentity(), leaf);
+        placed->SetUserData(entityData(e));
+
+        const int layer = layerOf(registry, e);
+        JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();
+        settings->mShape = placed;
+        settings->mInnerBodyShape = placed;
+        settings->mInnerBodyLayer = objectLayer(Group::Moving, layer);
+        settings->mMaxSlopeAngle = glm::radians(std::clamp(cc.slopeLimit, 0.0f, 89.9f));
+        settings->mCharacterPadding = std::max(cc.skinWidth, 0.001f);
+        settings->mMaxStrength = std::max(cc.pushStrength, 0.0f);
+        // Only the bottom cap stands on things
+        settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -(offset.y - shape.halfHeight));
+
+        CharacterRecord& record = characters[e];
+        record.character = new JPH::CharacterVirtual(settings, toJolt(pos), JPH::Quat::sIdentity(), entityData(e),
+                                                     system.get());
+        record.signature = signature;
+        record.pos = pos;
+        record.bottomY = offset.y - shape.halfHeight;
+        record.topY = offset.y + shape.halfHeight;
+        record.stepOffset = std::max(cc.stepOffset, 0.0f);
+        record.layer = layer;
+    }
+
+    // Makes, rebuilds or teleports e's character to world; nullptr without a controller
+    CharacterRecord* syncCharacter(const entt::registry& registry, entt::entity e, const glm::mat4& world)
+    {
+        const CharacterController* cc = registry.try_get<CharacterController>(e);
+        if (!cc)
+            return nullptr;
+        const glm::vec3 pos(world[3]);
+        const physics::WorldShape shape = physics::worldShape(*cc, world);
+        buildCharacterSignature(registry, e, *cc, shape, pos, signature);
+        auto it = characters.find(e);
+        if (it == characters.end() || !it->second.signature.matches(signature)) {
+            if (it != characters.end())
+                characters.erase(it);
+            createCharacter(registry, e, *cc, shape, pos);
+            it = characters.find(e);
+        } else if (it->second.pos != pos) {
+            it->second.character->SetPosition(toJolt(pos));  // moved by gameplay or the editor
+            it->second.pos = pos;
+        }
+        it->second.seen = true;
+        return &it->second;
+    }
+
+    void syncCharacters(const entt::registry& registry)
+    {
+        for (auto& [e, record] : characters)
+            record.seen = false;
+        for (auto [e, cc, world] : registry.view<CharacterController, WorldTransform>(entt::exclude<Disabled>).each())
+            syncCharacter(registry, e, world.matrix);
+        std::erase_if(characters, [](const auto& entry) { return !entry.second.seen; });
+    }
+
+    std::uint8_t moveCharacter(Scene& scene, entt::entity e, const glm::vec3& motion, float dt)
+    {
+        entt::registry& registry = scene.registry();
+        if (!registry.valid(e) || registry.all_of<Disabled>(e))
+            return CollisionFlags::None;
+        CharacterController* cc = registry.try_get<CharacterController>(e);
+        Transform* t = registry.try_get<Transform>(e);
+        if (!cc || !t)
+            return CollisionFlags::None;
+        // Where the Transform has it now: a script may have moved it since the last sync
+        glm::mat4 parentWorld(1.0f);
+        if (const Relationship* rel = registry.try_get<Relationship>(e); rel && rel->parent != entt::null) {
+            if (const WorldTransform* w = registry.try_get<WorldTransform>(rel->parent))
+                parentWorld = w->matrix;
+        }
+        const glm::mat4 world = parentWorld * t->getMatrix();
+        CharacterRecord* record = syncCharacter(registry, e, world);
+        if (!record)
+            return CollisionFlags::None;
+        JPH::CharacterVirtual& character = *record->character;
+
+        dt = std::max(dt, 1e-5f);
+        const glm::vec3 before = record->pos;
+        character.SetLinearVelocity(toJolt(motion / dt));
+        JPH::CharacterVirtual::ExtendedUpdateSettings update;
+        update.mWalkStairsStepUp = JPH::Vec3(0.0f, record->stepOffset, 0.0f);
+        update.mStickToFloorStepDown = JPH::Vec3(0.0f, -record->stepOffset, 0.0f);
+        const JPH::ObjectLayer layer = objectLayer(Group::Moving, record->layer);
+        IgnoreOwnBodies own;
+        own.registry = &registry;
+        own.self = e;
+        character.ExtendedUpdate(dt, system->GetGravity(), update, system->GetDefaultBroadPhaseLayerFilter(layer),
+                                 system->GetDefaultLayerFilter(layer), own, {}, *runtime().temp);
+
+        const glm::vec3 after = toGlm(character.GetPosition());
+        record->pos = after;
+        std::uint8_t flags = CollisionFlags::None;
+        for (const JPH::CharacterContact& contact : character.GetActiveContacts()) {
+            if (!contact.mHadCollision || contact.mIsSensorB || contact.mWasDiscarded)
+                continue;
+            const float y = static_cast<float>(contact.mPosition.GetY()) - after.y;
+            if (y <= record->bottomY)
+                flags |= CollisionFlags::Below;
+            else if (y >= record->topY)
+                flags |= CollisionFlags::Above;
+            else
+                flags |= CollisionFlags::Sides;
+        }
+        cc->collisionFlags = flags;
+        cc->isGrounded = character.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+        cc->groundNormal = cc->isGrounded ? toGlm(character.GetGroundNormal()) : glm::vec3(0.0f, 1.0f, 0.0f);
+        cc->velocity = (after - before) / dt;
+
+        if (after != before) {
+            t->setPos(glm::vec3(glm::inverse(parentWorld) * glm::vec4(after, 1.0f)));
+            if (WorldTransform* w = registry.try_get<WorldTransform>(e))
+                w->matrix[3] = glm::vec4(after, 1.0f);  // its children catch up at the next update
+        }
+        return flags;
     }
 
     // Moves a body the scene drives to where the scene has it
@@ -1482,6 +1662,28 @@ void PhysicsWorld::wakeUp(entt::entity e)
 {
     if (const BodyRecord* record = m_impl->rigidRecord(e))
         m_impl->bodies().ActivateBody(record->id);
+}
+
+std::uint8_t PhysicsWorld::moveCharacter(Scene& scene, entt::entity e, const glm::vec3& motion, float dt)
+{
+    return m_impl->moveCharacter(scene, e, motion, dt);
+}
+
+bool PhysicsWorld::simpleMoveCharacter(Scene& scene, entt::entity e, const glm::vec3& speed, float dt)
+{
+    CharacterController* cc = scene.registry().try_get<CharacterController>(e);
+    if (!cc)
+        return false;
+    dt = std::max(dt, 1e-5f);
+    // Like Unity: falls from rest when it leaves the ground, and keeps pressing down a
+    // little while grounded so it stays grounded on slopes and step downs
+    if (cc->isGrounded)
+        cc->fallSpeed = 0.0f;
+    cc->fallSpeed += m_impl->system->GetGravity().GetY() * dt;
+    m_impl->moveCharacter(scene, e, glm::vec3(speed.x, cc->fallSpeed, speed.z) * dt, dt);
+    if (cc->isGrounded || ((cc->collisionFlags & CollisionFlags::Above) != 0 && cc->fallSpeed > 0.0f))
+        cc->fallSpeed = 0.0f;
+    return cc->isGrounded;
 }
 
 bool PhysicsWorld::raycast(const entt::registry& registry, const glm::vec3& origin, const glm::vec3& direction,

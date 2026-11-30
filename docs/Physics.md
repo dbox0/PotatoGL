@@ -109,6 +109,64 @@ Per scene, on its `PhysicsWorld` (`scene.registry().ctx().get<PhysicsWorld>()`, 
   on layer `b` (and back), and triggers on one stop seeing objects on the other. All pairs
   collide by default. Queries ignore it: they take a mask.
 
+## Character Controller
+
+A `CharacterController` is a capsule that gameplay moves, like Unity's: it slides along
+walls, climbs steps and walks slopes, but the simulation never pushes it around. It runs on
+Jolt's `CharacterVirtual`. Add it from **Add Component > Physics**; the Scene view draws it
+like a capsule collider.
+
+| Field | Default | |
+| --- | --- | --- |
+| `center` | (0, 1, 0) | Local. The default fits a model whose pivot is at its feet |
+| `radius`, `height` | 0.5, 2 | `height` includes both caps. Radius scales with the larger of X/Z, height with Y |
+| `slopeLimit` | 45 | Degrees. Steeper ground can't be walked up |
+| `stepOffset` | 0.3 | m. Steps up to this high are climbed; walking off a ledge this low sticks to the ground below |
+| `skinWidth` | 0.02 | m kept between the capsule and what it touches |
+| `pushStrength` | 100 | N it pushes dynamic Rigidbodies with; 0 doesn't push |
+
+The capsule stays upright whatever the object's rotation, so turning the object to face
+where it walks is fine.
+
+Moving it, from a script:
+
+```cpp
+void onUpdate(ScriptContext& ctx)
+{
+    CharacterController& cc = ctx.get<CharacterController>();
+    const glm::vec2 input = ctx.action("Move").readVector2();
+    glm::vec3 move(input.x, 0.0f, -input.y);
+    if (cc.isGrounded) {
+        verticalSpeed = -1.0f;  // keeps it pressed onto slopes
+        if (ctx.action("Jump").wasPressedThisFrame())
+            verticalSpeed = 5.0f;
+    }
+    verticalSpeed += -9.81f * Time::deltaTime();
+    ctx.move((move * speed + glm::vec3(0.0f, verticalSpeed, 0.0f)) * Time::deltaTime());
+}
+```
+
+- `ctx.move(motion)`: moves by `motion` (world space, metres) **now**, applying no gravity.
+  It writes the Transform at once, so the rest of the hook sees the new position. Returns
+  `CollisionFlags` bits.
+- `ctx.simpleMove(speed)`: walks at `speed` (m/s, `y` ignored) and falls with the scene's
+  gravity while not grounded. Returns `isGrounded`. Call it once per frame.
+- After a move the component holds `isGrounded` (standing on walkable ground),
+  `collisionFlags` (`CollisionFlags::Sides`, `Above`, `Below`: which part of the capsule
+  touched something), `velocity` (what the move really did, m/s) and `groundNormal`.
+- Setting the Transform teleports it; the next move starts from there.
+- Move it from `onUpdate` with `Time::deltaTime()`-scaled motion, or from `onFixedUpdate`;
+  not both.
+- Rigidbodies collide with it (it's a kinematic body to them), rays and `overlapSphere`
+  hit it, and triggers report it to both objects' `onTriggerEnter` / `Exit`. It doesn't
+  get `onCollision*` calls.
+- Colliders on its own object and its children are part of it, never in its way.
+- Its layer is its object's Layer: the layer collision matrix applies to what it walks
+  into.
+
+Systems and tools call `PhysicsWorld::moveCharacter(scene, entity, motion, dt)` and
+`simpleMoveCharacter`.
+
 ## Queries
 
 From a script, through `ScriptContext`:

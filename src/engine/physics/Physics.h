@@ -17,6 +17,7 @@
 class Scene;
 struct BoxCollider;
 struct CapsuleCollider;
+struct CharacterController;
 struct SphereCollider;
 
 struct RaycastHit
@@ -89,6 +90,8 @@ struct WorldShape
 WorldShape worldShape(const BoxCollider& collider, const glm::mat4& world);
 WorldShape worldShape(const SphereCollider& collider, const glm::mat4& world);
 WorldShape worldShape(const CapsuleCollider& collider, const glm::mat4& world);
+// Always upright: axes is the identity
+WorldShape worldShape(const CharacterController& controller, const glm::mat4& world);
 
 // Sizes a collider to local bounds, e.g. its object's mesh
 void fitToBounds(BoxCollider& collider, const glm::vec3& min, const glm::vec3& max);
@@ -221,6 +224,20 @@ public:
     void addTorque(entt::entity e, const glm::vec3& torque, physics::ForceMode mode = physics::ForceMode::Force);
     bool isSleeping(entt::entity e) const;
     void wakeUp(entt::entity e);
+
+    // --- Character controllers, by the entity that has the CharacterController ---
+    // Each one gets a Jolt CharacterVirtual, made, rebuilt and removed by the syncs like the
+    // bodies, plus a kinematic inner body so Rigidbodies, queries and triggers see it.
+
+    // Moves the character by motion (world space, m) now, sliding along what it hits; dt
+    // (> 0, normally Time::deltaTime()) gives its velocity, for pushing bodies and climbing
+    // steps. Writes the Transform (and the object's own WorldTransform) and the controller's
+    // isGrounded, collisionFlags, velocity and groundNormal. Returns the collision flags; 0
+    // for an object without a CharacterController.
+    std::uint8_t moveCharacter(Scene& scene, entt::entity e, const glm::vec3& motion, float dt);
+    // Moves at speed (m/s) horizontally, falling with gravity while not grounded; speed.y is
+    // ignored. Returns isGrounded.
+    bool simpleMoveCharacter(Scene& scene, entt::entity e, const glm::vec3& speed, float dt);
 
     // --- Queries; physics::raycast etc. forward here ---
 

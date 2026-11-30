@@ -31,6 +31,8 @@ AssetKind assetKindOf(std::string_view path)
         return AssetKind::Pose;
     if (ext == "animgraph")
         return AssetKind::AnimGraph;
+    if (ext == "inputactions")
+        return AssetKind::InputActions;
     if (ext == "cpp" || ext == "h" || ext == "hpp" || ext == "cc" || ext == "c")
         return AssetKind::Script;
     if (ext == "ttf" || ext == "otf")
@@ -56,6 +58,7 @@ const char* assetKindName(AssetKind kind)
     case AssetKind::Script:   return "Script";
     case AssetKind::Shader:   return "Shader";
     case AssetKind::Font:     return "Font";
+    case AssetKind::InputActions: return "Input Actions";
     case AssetKind::Other:    return "File";
     }
     return "File";

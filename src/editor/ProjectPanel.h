@@ -31,6 +31,8 @@ public:
         std::optional<std::string> openAnimationViewer;  // a model (the editor checks it's skinned), .anim or .pose
         std::optional<std::string> openAnimator;         // an .animgraph
         std::optional<std::filesystem::path> createAnimator;  // in this folder
+        std::optional<std::string> openInputActions;          // an .inputactions
+        std::optional<std::filesystem::path> createInputActions;  // in this folder
         std::vector<std::pair<std::string, std::string>> moved;  // refs: from, to
         std::vector<std::string> deleted;        // refs
         std::optional<std::filesystem::path> createScene;  // in this folder
@@ -120,6 +122,8 @@ public:
     void createScene() { m_events.createScene = m_current; }
     // An Animator Controller (.animgraph), then renamed in place
     void createAnimator() { m_events.createAnimator = m_current; }
+    // An Input Actions asset (.inputactions) with the default actions, then renamed in place
+    void createInputActions() { m_events.createInputActions = m_current; }
     // Asks for a name, then writes Name.h and Name.cpp; they compile into the game on the next build
     void createScript();
     void setComponents(const ComponentRegistry* components) { m_components = components; }

@@ -8,6 +8,7 @@
 #include "editor/ThumbnailCache.h"
 
 #include "engine/assets/AssetCache.h"
+#include "engine/input/InputActions.h"
 #include "engine/physics/Physics.h"
 #include "engine/reflect/ComponentRegistry.h"
 #include "engine/scene/Scene.h"
@@ -1036,6 +1037,23 @@ void InspectorPanel::drawAsset(const std::string& ref, AssetCache& assets, Thumb
             m_requests.openAnimator = ref;
         ImGui::TextDisabled("Put it in an Animator's Controller field to use it");
         break;
+    case AssetKind::InputActions: {
+        if (ImGui::Button("Open in Input Actions", ImVec2(-1.0f, 0.0f)))
+            m_requests.openInputActions = ref;
+        ImGui::TextDisabled("Put it in a PlayerInput's Actions field to use it");
+        if (const std::shared_ptr<const InputActionAsset> asset = inputActionLibrary().get(ref)) {
+            for (const InputActionMap& map : asset->maps) {
+                ImGui::SeparatorText(map.name.c_str());
+                for (const InputAction& action : map.actions) {
+                    std::string bindings;
+                    for (const InputBinding& binding : action.bindings)
+                        bindings += (bindings.empty() ? "" : ", ") + bindingLabel(binding);
+                    ImGui::BulletText("%s: %s", action.name.c_str(), bindings.empty() ? "(unbound)" : bindings.c_str());
+                }
+            }
+        }
+        break;
+    }
     case AssetKind::Folder:
         break;
     default: {

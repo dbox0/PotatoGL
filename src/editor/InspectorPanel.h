@@ -30,6 +30,7 @@ public:
         std::string instantiate;  // model or prefab
         bool editCanvas = false;  // show the Canvas editor
         std::string openAnimator;  // an .animgraph for the Animator window
+        std::string openInputActions;  // an .inputactions for the Input Actions window
         struct Viewer
         {
             std::string model;

@@ -308,6 +308,8 @@ void SceneGizmos::draw(ImDrawList* drawList, const Scene& scene, const Selection
             drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
         if (const CapsuleCollider* c = registry.try_get<CapsuleCollider>(e))
             drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
+        if (const CharacterController* c = registry.try_get<CharacterController>(e))
+            drawShape(painter, physics::worldShape(*c, world), false);
         if (const ReflectionProbe* probe = registry.try_get<ReflectionProbe>(e))
             drawProbe(painter, world, *probe);
         if (const SpriteRenderer* sprite = registry.try_get<SpriteRenderer>(e); sprite && sprite->drawnSize != glm::vec2(0.0f)) {

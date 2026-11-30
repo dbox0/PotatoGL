@@ -206,6 +206,8 @@ add_library(PotatoEngine STATIC
         src/engine/core/LogCapture.h
         src/engine/core/Paths.cpp
         src/engine/core/Paths.h
+        src/engine/input/InputActions.cpp
+        src/engine/input/InputActions.h
         src/engine/physics/Physics.cpp
         src/engine/physics/Physics.h
         src/engine/physics/PhysicsWorld.cpp
@@ -322,6 +324,8 @@ if(POTATO_BUILD_EDITOR)
             src/editor/EditHistory.h
             src/editor/Editor.cpp
             src/editor/Editor.h
+            src/editor/InputActionsPanel.cpp
+            src/editor/InputActionsPanel.h
             src/editor/InspectorPanel.cpp
             src/editor/ModelImport.cpp
             src/editor/ModelImport.h
@@ -366,4 +370,8 @@ if(POTATO_BUILD_TESTS)
     target_link_libraries(PhysicsTests PRIVATE PotatoEngine)
     target_compile_options(PhysicsTests PRIVATE ${WARNING_FLAGS})
     add_test(NAME PhysicsTests COMMAND PhysicsTests)
+    add_executable(InputTests tests/InputTests.cpp)
+    target_link_libraries(InputTests PRIVATE PotatoEngine)
+    target_compile_options(InputTests PRIVATE ${WARNING_FLAGS})
+    add_test(NAME InputTests COMMAND InputTests)
 endif()

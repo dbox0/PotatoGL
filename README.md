@@ -15,7 +15,11 @@ Minimum target is Intel HD Graphics 4600 (Haswell), which tops out at GL 4.3 on 
   (see [docs/Scripting.md](docs/Scripting.md))
 - Physics on [Jolt](https://github.com/jrouwe/JoltPhysics): box, sphere and capsule
   colliders, Rigidbodies (dynamic, kinematic), raycasts, overlap queries, trigger and
-  collision hooks, and a physics debug view in the editor (see [docs/Physics.md](docs/Physics.md))
+  collision hooks, a Character Controller, and a physics debug view in the editor
+  (see [docs/Physics.md](docs/Physics.md))
+- Input Actions: named actions bound to keyboard, mouse and gamepad in `.inputactions`
+  assets, edited in an Input Actions window, read through a `PlayerInput`
+  (see [docs/Input.md](docs/Input.md))
 - Skeletal animation: GPU skinning, Unity-style Animator Controllers (state machines,
   blend trees, layers with masks, clip events, root motion, IK goals), with an Animator
   window and an Animation Viewer / Poser (see [docs/Animation.md](docs/Animation.md))

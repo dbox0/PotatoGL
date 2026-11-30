@@ -62,6 +62,19 @@ WorldShape worldShape(const CapsuleCollider& collider, const glm::mat4& world)
     return s;
 }
 
+WorldShape worldShape(const CharacterController& controller, const glm::mat4& world)
+{
+    WorldShape s;
+    glm::vec3 scale;
+    glm::mat3 axes;
+    decompose(world, scale, axes);
+    s.kind = ShapeKind::Capsule;
+    s.center = centerOf(world, controller.center);
+    s.radius = std::abs(controller.radius) * std::max(scale.x, scale.z);
+    s.halfHeight = std::max(0.0f, std::abs(controller.height) * 0.5f * scale.y - s.radius);
+    return s;
+}
+
 void fitToBounds(BoxCollider& collider, const glm::vec3& min, const glm::vec3& max)
 {
     collider.center = (min + max) * 0.5f;

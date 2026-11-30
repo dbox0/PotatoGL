@@ -264,8 +264,17 @@ ctx.transform().translate(Math::Vec3(0.0f, Math::sin(Time::time() * 2.0f) * Time
 
 ## Input
 
-`ctx.input()` gives the keyboard and mouse state. It reports nothing while the editor
-has keyboard focus, so click the Game view first.
+For gameplay, read **Input Actions** ([Input.md](Input.md)): named actions such as Move and
+Jump, bound to keyboard, mouse and gamepad in an `.inputactions` asset. Put a `PlayerInput`
+on the player, then:
+
+```cpp
+const glm::vec2 move = ctx.action("Move").readVector2();
+if (ctx.action("Jump").wasPressedThisFrame()) ...
+```
+
+`ctx.input()` gives the raw keyboard, mouse and gamepad state. It reports nothing while
+the editor has keyboard focus, so click the Game view first.
 
 | Call | Does |
 | --- | --- |
@@ -274,10 +283,11 @@ has keyboard focus, so click the Game view first.
 | `mousePressed(b)`, `mouseReleased(b)` | Button went down / up this frame |
 | `mousePosition()` | Pointer position in pixels |
 | `mouseWheel()` | Wheel movement this frame |
+| `mouseDelta()` | Pointer movement this frame, screen points, +Y down |
+| `gamepadCount()`, `gamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH)`, `gamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)` | Gamepads in connection order; sticks -1..1, triggers 0..1 |
 | `pointerOverUi` | The pointer is over UI; ignore gameplay clicks while it's set |
 
-There's no key-pressed edge yet. Keep the last state in a member, like `PlayerHealth`
-does with `wasDown` (`samples/Sandbox/src/scripts/PlayerHealth.cpp`).
+`Input` has no key-pressed edge; Input Actions do (`wasPressedThisFrame`).
 
 ## More on ScriptContext
 

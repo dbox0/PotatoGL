@@ -5,6 +5,7 @@
 #include "engine/core/EventBus.h"
 #include "engine/core/Input.h"
 #include "engine/core/Paths.h"
+#include "engine/input/InputActions.h"
 #include "engine/physics/Physics.h"
 #include "engine/scene/ComponentReflection.h"
 #include "engine/scene/Prefab.h"
@@ -51,7 +52,7 @@ App::~App()
 bool App::init(const ProjectConfig& project)
 {
     setProjectDir(project.projectDir);
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "Failed to init SDL: %s\n", SDL_GetError());
         return false;
     }
@@ -511,6 +512,7 @@ void App::run()
 
         // UI input first, so gameplay sees pointerOverUi for this frame's clicks
         Input& input = m_scene.registry().ctx().get<Input>();
+        updatePlayerInputs(m_scene.registry(), input);
         uiSliderVisualSystem(m_scene);
         input.pointerOverUi = false;
         if (glm::vec2 size; m_playMode == PlayMode::Play && gameViewSize(size)) {

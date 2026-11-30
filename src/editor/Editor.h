@@ -7,6 +7,7 @@
 #include "editor/ConsolePanel.h"
 #include "editor/DebugPanel.h"
 #include "editor/EditHistory.h"
+#include "editor/InputActionsPanel.h"
 #include "editor/InspectorPanel.h"
 #include "editor/PostProcessPanel.h"
 #include "editor/ShadowsPanel.h"
@@ -49,6 +50,7 @@ private:
     ThumbnailCache m_thumbnails;
     AnimationViewer m_viewer;  // while open it replaces the scene UI
     AnimatorPanel m_animator;  // drawn in both the scene UI and the viewer's
+    InputActionsPanel m_inputActions;
     SceneDialogs m_dialogs;
     bool m_selectSceneTab = true;  // the Scene view is the tab shown at startup
     bool m_resetLayout = false;
@@ -169,6 +171,8 @@ private:
     void updateViewer(const OverlayContext& context);
     void openAnimator(const OverlayContext& context, const std::string& ref);
     void drawAnimator(const OverlayContext& context, bool inViewer);
+    void openInputActions(const std::string& ref);
+    void drawInputActions();
 
     void setStatus(std::string message);
     void updateTitle(const OverlayContext& context);

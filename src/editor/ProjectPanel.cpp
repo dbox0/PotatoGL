@@ -66,6 +66,7 @@ static ImU32 kindColor(AssetKind kind)
     case AssetKind::Pose:     return IM_COL32(220, 190, 90, 255);
     case AssetKind::AnimGraph: return IM_COL32(240, 120, 70, 255);
     case AssetKind::Font:     return IM_COL32(200, 200, 210, 255);
+    case AssetKind::InputActions: return IM_COL32(120, 210, 140, 255);
     default:                  return IM_COL32(130, 130, 135, 255);
     }
 }
@@ -80,6 +81,7 @@ static std::string kindTag(AssetKind kind, const fs::path& file)
     case AssetKind::Script:   return "C++";
     case AssetKind::Shader:   return "GLSL";
     case AssetKind::AnimGraph: return "ANIM FSM";
+    case AssetKind::InputActions: return "INPUT";
     default: {
         std::string ext = file.extension().string();
         if (!ext.empty())
@@ -441,6 +443,9 @@ void ProjectPanel::activate(const Item& item)
     case AssetKind::AnimGraph:
         m_events.openAnimator = item.ref;
         break;
+    case AssetKind::InputActions:
+        m_events.openInputActions = item.ref;
+        break;
     case AssetKind::Material:
         break;  // the inspector shows it
     default:
@@ -613,6 +618,8 @@ void ProjectPanel::drawCreateMenu()
             createScript();
         if (ImGui::MenuItem("Animator Controller"))
             createAnimator();
+        if (ImGui::MenuItem("Input Actions"))
+            createInputActions();
         ImGui::EndMenu();
     }
 }
@@ -760,6 +767,10 @@ void ProjectPanel::drawItemMenu(const Item& item)
     case AssetKind::AnimGraph:
         if (ImGui::MenuItem("Open in Animator"))
             m_events.openAnimator = item.ref;
+        break;
+    case AssetKind::InputActions:
+        if (ImGui::MenuItem("Open in Input Actions"))
+            m_events.openInputActions = item.ref;
         break;
     default:
         if (ImGui::MenuItem("Open"))

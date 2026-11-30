@@ -354,8 +354,78 @@ static void moreRigidbody()
     CHECK(!v.physics->isSleeping(b) && v.physics->velocity(b) == glm::vec3(0.0f), "no rigidbody api on static");
 }
 
+static void characterController()
+{
+    World w;
+    floorBox(w);
+    entt::entity wall = w.object("Wall", {3, 1, 0});
+    w.r().emplace<BoxCollider>(wall).size = {1, 2, 10};  // x 2.5..3.5
+    entt::entity step = w.object("Step", {0, 0.1f, 3});
+    w.r().emplace<BoxCollider>(step).size = {2, 0.2f, 2};  // top at 0.2, z 2..4
+    entt::entity tall = w.object("Tall", {-3, 0.5f, 0});
+    w.r().emplace<BoxCollider>(tall).size = {1, 1, 10};  // x -3.5..-2.5, 1 m high
+    entt::entity c = w.object("Player", {0, 2, 0});
+    w.r().emplace<CharacterController>(c);  // radius 0.5, height 2, centre (0, 1, 0): feet at the pivot
+    w.frame();
+    const CharacterController& cc = w.r().get<CharacterController>(c);
+    const auto walk = [&](glm::vec3 speed, int frames) {
+        std::uint8_t flags = 0;
+        for (int i = 0; i < frames; ++i) {
+            w.physics->simpleMoveCharacter(w.scene, c, speed, Dt);
+            flags |= cc.collisionFlags;
+            w.frame(true);
+        }
+        return flags;
+    };
+
+    std::uint8_t flags = walk({0, 0, 0}, 90);
+    CHECK(cc.isGrounded, "lands on the floor");
+    CHECK((flags & CollisionFlags::Below) != 0, "Below while landing");
+    CHECK(std::abs(w.pos(c).y) < 0.06f, "stands on the floor, y %f", w.pos(c).y);
+
+    flags = walk({3, 0, 0}, 90);
+    CHECK((flags & CollisionFlags::Sides) != 0, "Sides against the wall");
+    CHECK(w.pos(c).x > 1.8f && w.pos(c).x < 2.05f, "stops at the wall, x %f", w.pos(c).x);
+    CHECK(cc.isGrounded && std::abs(w.pos(c).y) < 0.06f, "still on the floor, y %f", w.pos(c).y);
+
+    w.r().get<Transform>(c).setPos({0, 0, 0});  // teleport
+    walk({0, 0, 2}, 90);
+    CHECK(w.pos(c).z > 2.5f && w.pos(c).y > 0.15f, "climbs the 0.2 m step: y %f z %f", w.pos(c).y, w.pos(c).z);
+
+    w.r().get<Transform>(c).setPos({0, 0, 0});
+    walk({-3, 0, 0}, 90);
+    CHECK(w.pos(c).x > -2.1f && w.pos(c).y < 0.1f, "doesn't climb 1 m: x %f y %f", w.pos(c).x, w.pos(c).y);
+
+    RaycastHit hit;
+    const glm::vec3 at = w.pos(c);
+    CHECK(physics::raycast(w.scene, at + glm::vec3(0, 5, 0), {0, -1, 0}, hit) && hit.entity == c,
+          "rays hit the character");
+    CHECK(std::abs(hit.point.y - (at.y + 2.0f)) < 0.05f, "at its top, %f", hit.point.y);
+
+    entt::entity box = w.object("Box", at + glm::vec3(0, 4, 0));
+    w.r().emplace<BoxCollider>(box).size = {0.5f, 0.5f, 0.5f};
+    w.r().emplace<Rigidbody>(box);
+    w.step(120);
+    CHECK(w.pos(box).y > at.y + 2.1f, "a dropped box rests on the character, y %f", w.pos(box).y);
+
+    // A collider on the character's own object is part of it, not in its way
+    w.r().emplace<SphereCollider>(c).isTrigger = false;
+    w.r().get<Transform>(c).setPos({0, 0, -2});
+    w.frame(true);
+    walk({0, 0, -1}, 30);
+    CHECK(w.pos(c).z < -2.3f, "own collider doesn't block, z %f", w.pos(c).z);
+    w.r().remove<SphereCollider>(c);
+
+    w.r().remove<CharacterController>(c);
+    w.frame(true);
+    CHECK(!physics::raycast(w.scene, w.pos(c) + glm::vec3(0, 5, 0), {0, -1, 0}, hit) || hit.entity != c,
+          "removed with its controller");
+    CHECK(w.physics->moveCharacter(w.scene, c, {1, 0, 0}, Dt) == CollisionFlags::None, "no controller: no move");
+}
+
 int main()
 {
+    characterController();
     moreRigidbody();
     queries();
     falling();

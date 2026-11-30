@@ -218,6 +218,7 @@ void Editor::update(const OverlayContext& context)
                                                                : nullptr);
     m_canvasPanel.draw(context, m_history, m_selection);
     drawAnimator(context, false);
+    drawInputActions();
     m_dialogs.draw();
 
     if (m_sceneView.takeSaveRequest())
@@ -481,6 +482,8 @@ void Editor::drawMenuBar(const OverlayContext& context)
             m_canvasPanel.focus();
         if (ImGui::MenuItem("Animator", nullptr, m_animator.visible()))
             m_animator.focus();
+        if (ImGui::MenuItem(InputActionsPanel::WindowName, nullptr, m_inputActions.visible()))
+            m_inputActions.focus();
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Layout"))
             m_resetLayout = true;
@@ -927,6 +930,18 @@ void Editor::handleProjectEvents(const OverlayContext& context)
             setStatus("Can't create an Animator Controller: " + error);
         }
     }
+    if (events.openInputActions)
+        openInputActions(*events.openInputActions);
+    if (events.createInputActions) {
+        std::string error;
+        if (const auto ref = InputActionsPanel::createAsset(assetops::toRef(*events.createInputActions), &error)) {
+            inputActionLibrary().forget(*ref);
+            m_projectPanel.refresh();
+            m_projectPanel.beginRename(*ref);
+        } else {
+            setStatus("Can't create Input Actions: " + error);
+        }
+    }
     if (events.createScene)
         createSceneAsset(context, *events.createScene);
     if (events.createPrefab)
@@ -952,6 +967,8 @@ void Editor::handleInspectorRequests(const OverlayContext& context)
         m_canvasPanel.focus();
     if (!requests.openAnimator.empty())
         openAnimator(context, requests.openAnimator);
+    if (!requests.openInputActions.empty())
+        openInputActions(requests.openInputActions);
     if (!requests.bakeProbes.empty()) {
         m_bakeRequested = true;
         m_bakeProbes = std::move(requests.bakeProbes);
@@ -1059,6 +1076,28 @@ void Editor::openAnimationViewer(const OverlayContext& context, const std::strin
     std::string error;
     if (!m_viewer.open(context.assets, context.renderer, model, material, clip, &error))
         setStatus("Can't open the Animation Viewer: " + error);
+}
+
+void Editor::openInputActions(const std::string& ref)
+{
+    std::string error;
+    if (!m_inputActions.open(ref, &error))
+        setStatus("Can't open " + assetops::displayPath(ref) + ": " + error);
+}
+
+void Editor::drawInputActions()
+{
+    if (m_inputActions.visible()) {
+        const ImGuiWindow* dockWith = ImGui::FindWindowByName(ProjectPanel::WindowName);
+        if (dockWith && dockWith->DockId)
+            ImGui::SetNextWindowDockID(dockWith->DockId, ImGuiCond_FirstUseEver);
+    }
+    m_inputActions.draw();
+    InputActionsPanel::Requests requests = m_inputActions.takeRequests();
+    for (std::string& error : requests.errors)
+        setStatus(std::move(error));
+    if (!requests.ping.empty())
+        m_projectPanel.ping(requests.ping);
 }
 
 void Editor::openAnimator(const OverlayContext& context, const std::string& ref)
@@ -1211,6 +1250,9 @@ void Editor::onAssetMoved(const OverlayContext& context, const std::string& from
     rebaseReferences(context.scene, context.components, from, to);
     const int files = assetops::rewriteReferences(from, to);
     m_animator.onAssetMoved(from, to);
+    m_inputActions.onAssetMoved(from, to);
+    if (assetKindOf(to) == AssetKind::InputActions)
+        inputActionLibrary().forget(to);  // a PlayerInput may have pointed there before it existed
 
     std::string scenePath = context.scene.path();
     rebaseFilePath(scenePath, from, to);
@@ -1227,6 +1269,9 @@ void Editor::onAssetDeleted(const OverlayContext& context, const std::string& re
 {
     m_thumbnails.invalidate(ref);
     m_animator.onAssetDeleted(ref);
+    m_inputActions.onAssetDeleted(ref);
+    if (assetKindOf(ref) == AssetKind::InputActions)
+        inputActionLibrary().forget(ref);
     if (assetKindOf(ref) == AssetKind::AnimGraph)
         context.assets.setAnimGraph(ref, nullptr);
     auto deleted = [&](const std::string& path) {

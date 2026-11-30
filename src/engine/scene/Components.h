@@ -5,6 +5,7 @@
 #include "engine/anim/Pose.h"
 #include "engine/anim/Skeleton.h"
 #include "engine/assets/AssetTypes.h"
+#include "engine/input/InputActions.h"
 #include "engine/render/Renderer.h"
 
 #include <entt/entity/entity.hpp>
@@ -352,7 +353,38 @@ struct PhysicsMaterial
     float bounciness = 0.0f;  // restitution, 0-1
 };
 
-struct CharacterController{};
+// Bits of CharacterController::collisionFlags: where the last move touched something,
+// like Unity's CollisionFlags
+namespace CollisionFlags
+{
+inline constexpr std::uint8_t None = 0;
+inline constexpr std::uint8_t Sides = 1;
+inline constexpr std::uint8_t Above = 2;  // the top cap
+inline constexpr std::uint8_t Below = 4;  // the bottom cap
+}  // namespace CollisionFlags
+
+// A capsule moved by gameplay, not by the simulation (Jolt CharacterVirtual), like Unity's.
+// ctx.move(motion) slides it along what it hits, climbs steps up to stepOffset and walks
+// slopes up to slopeLimit; it applies no gravity itself (ctx.simpleMove does). The capsule
+// stays upright whatever the object's rotation; radius scales with the larger of X/Z, height
+// with Y. Rigidbodies, queries and triggers see it as a kinematic body. See docs/Physics.md.
+struct CharacterController
+{
+    glm::vec3 center{0.0f, 1.0f, 0.0f};  // local; the default suits a model with its pivot at the feet
+    float radius = 0.5f;
+    float height = 2.0f;        // includes both caps
+    float slopeLimit = 45.0f;   // degrees; steeper ground can't be walked up
+    float stepOffset = 0.3f;    // m; steps up to this high are climbed, and it sticks to ground this far below
+    float skinWidth = 0.02f;    // m kept between the capsule and what it touches
+    float pushStrength = 100.0f;  // N it can push dynamic Rigidbodies with; 0: doesn't push
+
+    // --- Runtime, from the last move; never saved ---
+    bool isGrounded = false;
+    std::uint8_t collisionFlags = CollisionFlags::None;
+    glm::vec3 velocity{0.0f};     // what the last move actually did, m/s
+    glm::vec3 groundNormal{0.0f, 1.0f, 0.0f};
+    float fallSpeed = 0.0f;       // simpleMove's vertical speed
+};
 
 struct AudioListener{};
 struct AudioSource{};
