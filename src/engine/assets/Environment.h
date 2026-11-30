@@ -26,3 +26,13 @@ glm::vec3 cubemapDirection(int face, int x, int y, int size);
 // centre column faces +X, its top row +Y. size = 0 picks width / 4 rounded up to a power of
 // two, at most 1024.
 CubemapData cubemapFromPanorama(const HdrImageData& panorama, int size = 0);
+
+// A cubemap strip: the six faces side by side in GL order (6:1), each face's rows in GL upload
+// order, which for cube faces is top to bottom: every face looks upright in an image viewer.
+// Baked reflection probes are saved this way. isCubemapStrip: width is six times height.
+bool isCubemapStrip(int width, int height);
+CubemapData cubemapFromStrip(const HdrImageData& strip);
+HdrImageData stripFromCubemap(const CubemapData& cube);
+
+// Fills skyAverage and groundAverage from the faces
+void computeHemisphereAverages(CubemapData& cube);

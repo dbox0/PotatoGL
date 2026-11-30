@@ -81,6 +81,10 @@ void DebugPanel::draw(const OverlayContext& context)
             usageRow("Tex layers", s.textureLayers, s.textureLayerCapacity);
             ImGui::TextDisabled("Layer size %dx%d", s.textureSize, s.textureSize);
             ImGui::Text("%zu lights, %zu cluster refs", s.lights, s.clusterRefs);
+            ImGui::Text("%zu reflection probes", s.reflectionProbes);
+            usageRow("Refl. layers", s.reflectionLayers, s.reflectionLayerCapacity);
+            ImGui::SetItemTooltip("Prefiltered cubemaps (%dx%d per face): the sky in layer 0, then one per\n"
+                                  "probe cubemap. Grows by doubling.", s.reflectionSize, s.reflectionSize);
 
             int culling = static_cast<int>(renderer.culling());
             if (ImGui::Combo("Culling", &culling, "Off\0CPU\0GPU\0"))

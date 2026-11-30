@@ -136,6 +136,26 @@ struct Skybox
     glm::vec3 ambientSky{0.30f, 0.36f, 0.45f};  // when not from the sky
     glm::vec3 ambientGround{0.10f, 0.09f, 0.08f};
     float ambientIntensity = 1.0f;
+    // Every surface reflects the sky where no Reflection Probe covers it; this scales it
+    float reflectionIntensity = 1.0f;
+};
+
+// A baked cubemap that surfaces inside its box reflect instead of the sky. The box is
+// axis-aligned in world space, around the object's position plus boxOffset; rotation and
+// scale don't apply. Bake captures the scene from the object's position (Lighting > Bake
+// Reflection Probes, or the inspector's button) into texture, a cubemap strip saved next to
+// the scene. See docs/Reflections.md.
+struct ReflectionProbe
+{
+    glm::vec3 boxSize{10.0f};
+    glm::vec3 boxOffset{0.0f};
+    float blendDistance = 1.0f;  // fades in over this far inside the box's faces
+    bool boxProjection = false;  // for rooms: reflections line up with the box's walls
+    int importance = 1;          // where boxes overlap, higher wins, then the smaller box
+    float intensity = 1.0f;
+    float nearClip = 0.3f;       // of the bake's capture
+    float farClip = 1000.0f;
+    std::string texture;         // the baked cubemap, or any panorama / cubemap strip
 };
 
 // ANIMATION

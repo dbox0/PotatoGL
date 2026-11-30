@@ -113,6 +113,10 @@ private:
     };
     std::vector<Drop> m_drops;
 
+    // Bakes wait for renderViews(), when this frame's instances, lights and sky are submitted
+    bool m_bakeRequested = false;
+    std::vector<entt::entity> m_bakeProbes;  // empty: all of them
+
     void syncSelectedTag(entt::registry& registry);
     void syncAssetSelection();
     void handleObjectShortcuts();
@@ -149,6 +153,9 @@ private:
 
     void handleProjectEvents(const OverlayContext& context);
     void handleInspectorRequests(const OverlayContext& context);
+    // Captures each probe at its position into <scene folder>/<scene name>/ReflectionProbe-<uuid>.hdr
+    // and points its texture there, as one undo step; empty = every probe in the scene
+    void bakeReflectionProbes(const OverlayContext& context, std::vector<entt::entity> probes);
     void importDrops(const OverlayContext& context);
     void onAssetMoved(const OverlayContext& context, const std::string& from, const std::string& to);
     void onAssetDeleted(const OverlayContext& context, const std::string& ref);

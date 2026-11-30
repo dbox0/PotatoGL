@@ -26,6 +26,9 @@ const ImU32 CameraColor = IM_COL32(210, 210, 210, 255);
 const ImU32 BoneColor = IM_COL32(120, 220, 255, 230);
 const ImU32 ColliderWire = IM_COL32(130, 240, 130, 220);
 const ImU32 TriggerWire = IM_COL32(130, 240, 130, 120);
+const ImU32 ProbeWire = IM_COL32(150, 200, 255, 220);
+const ImU32 ProbeWireDim = IM_COL32(150, 200, 255, 90);
+const ImU32 ProbeColor = IM_COL32(190, 220, 255, 255);
 
 struct Painter
 {
@@ -144,6 +147,30 @@ void drawFrustum(const Painter& p, const glm::mat4& world, const CameraComponent
     }
 }
 
+void drawAabb(const Painter& p, const glm::vec3& min, const glm::vec3& max, ImU32 color)
+{
+    for (int i = 0; i < 8; ++i) {
+        const glm::vec3 a((i & 1) ? max.x : min.x, (i & 2) ? max.y : min.y, (i & 4) ? max.z : min.z);
+        for (const int bit : {1, 2, 4}) {
+            if (i & bit)
+                continue;
+            const int j = i | bit;
+            p.line(a, glm::vec3((j & 1) ? max.x : min.x, (j & 2) ? max.y : min.y, (j & 4) ? max.z : min.z), color);
+        }
+    }
+}
+
+// The influence box, and inside it where the blend reaches full weight
+void drawProbe(const Painter& p, const glm::mat4& world, const ReflectionProbe& probe)
+{
+    const glm::vec3 center = glm::vec3(world[3]) + probe.boxOffset;
+    const glm::vec3 half = glm::abs(probe.boxSize) * 0.5f;
+    drawAabb(p, center - half, center + half, ProbeWire);
+    const glm::vec3 inner = glm::max(half - glm::vec3(std::max(probe.blendDistance, 0.0f)), glm::vec3(0.0f));
+    if (probe.blendDistance > 0.0f && inner != glm::vec3(0.0f))
+        drawAabb(p, center - inner, center + inner, ProbeWireDim);
+}
+
 // A line from every joint to its parent; roots have none
 void drawShape(const Painter& p, const physics::WorldShape& s, bool isTrigger)
 {
@@ -208,6 +235,7 @@ enum class IconKind
     Point,
     Spot,
     Camera,
+    Probe,
 };
 
 void drawIcon(ImDrawList* drawList, ImVec2 c, float r, IconKind kind, ImU32 color, bool selected)
@@ -237,6 +265,11 @@ void drawIcon(ImDrawList* drawList, ImVec2 c, float r, IconKind kind, ImU32 colo
                                 color, r * 0.1f);
         drawList->AddTriangleFilled(ImVec2(c.x + r * 0.2f, c.y), ImVec2(c.x + r * 0.65f, c.y - r * 0.35f),
                                     ImVec2(c.x + r * 0.65f, c.y + r * 0.35f), color);
+        break;
+    case IconKind::Probe:
+        // A shiny ball: a highlight up and to the left
+        drawList->AddCircleFilled(c, r * 0.55f, IM_COL32(70, 90, 120, 255));
+        drawList->AddCircleFilled(ImVec2(c.x - r * 0.18f, c.y - r * 0.18f), r * 0.22f, color);
         break;
     }
     drawList->AddCircle(c, r, selected ? IconSelected : IconEdge, 0, selected ? 2.0f : 1.0f);
@@ -275,6 +308,8 @@ void SceneGizmos::draw(ImDrawList* drawList, const Scene& scene, const Selection
             drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
         if (const CapsuleCollider* c = registry.try_get<CapsuleCollider>(e))
             drawShape(painter, physics::worldShape(*c, world), c->isTrigger);
+        if (const ReflectionProbe* probe = registry.try_get<ReflectionProbe>(e))
+            drawProbe(painter, world, *probe);
         if (const SpriteRenderer* sprite = registry.try_get<SpriteRenderer>(e); sprite && sprite->drawnSize != glm::vec2(0.0f)) {
             const glm::vec3 x = glm::vec3(world[0]) * (sprite->drawnSize.x * 0.5f);
             const glm::vec3 y = glm::vec3(world[1]) * (sprite->drawnSize.y * 0.5f);
@@ -307,6 +342,8 @@ void SceneGizmos::draw(ImDrawList* drawList, const Scene& scene, const Selection
         icon(e, world, IconKind::Spot, iconColor(light.color));
     for (const auto [e, world, camera] : registry.view<WorldTransform, CameraComponent>().each())
         icon(e, world, IconKind::Camera, CameraColor);
+    for (const auto [e, world, probe] : registry.view<WorldTransform, ReflectionProbe>().each())
+        icon(e, world, IconKind::Probe, ProbeColor);
 }
 
 void SceneGizmos::drawLines(ImDrawList* drawList, const View& view, const std::vector<PhysicsDebugLine>& lines)

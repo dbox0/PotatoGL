@@ -1,12 +1,15 @@
 #include "Editor.h"
 
 #include "editor/AssetOps.h"
+#include "editor/EditCommands.h"
 #include "editor/ModelImport.h"
 
 #include "engine/anim/AnimAsset.h"
 #include "engine/anim/AnimGraph.h"
 #include "engine/app/CameraController.h"
 #include "engine/assets/AssetCache.h"
+#include "engine/assets/Environment.h"
+#include "engine/assets/Image.h"
 #include "engine/core/EventBus.h"
 #include "engine/core/Paths.h"
 #include "engine/reflect/ComponentRegistry.h"
@@ -300,6 +303,11 @@ void Editor::renderViews(const OverlayContext& context)
         const DirectionalLight light;
         context.renderer.setDirectionalLight(glm::vec3(sun.getMatrix()[2]), light.color, light.intensity);
     }
+    if (m_bakeRequested) {
+        m_bakeRequested = false;
+        bakeReflectionProbes(context, std::move(m_bakeProbes));
+        m_bakeProbes.clear();
+    }
     m_sceneView.render(context, m_selection);
     syncSelectedTag(context.scene.registry());
     if (m_gameView.visible()) {
@@ -443,6 +451,16 @@ void Editor::drawMenuBar(const OverlayContext& context)
             m_projectPanel.refresh();
         ImGui::Separator();
         ImGui::TextDisabled("Drop files on the window to import them");
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Lighting", !viewer)) {
+        if (ImGui::MenuItem("Bake Reflection Probes", nullptr, false, editing)) {
+            m_bakeRequested = true;
+            m_bakeProbes.clear();
+        }
+        if (!editing)
+            ImGui::TextDisabled("Stop playing to bake");
         ImGui::EndMenu();
     }
 
@@ -930,9 +948,84 @@ void Editor::handleInspectorRequests(const OverlayContext& context)
         m_canvasPanel.focus();
     if (!requests.openAnimator.empty())
         openAnimator(context, requests.openAnimator);
+    if (!requests.bakeProbes.empty()) {
+        m_bakeRequested = true;
+        m_bakeProbes = std::move(requests.bakeProbes);
+    }
     if (requests.openAnimationViewer)
         openAnimationViewer(context, requests.openAnimationViewer->model, requests.openAnimationViewer->material,
                             requests.openAnimationViewer->clip);
+}
+
+void Editor::bakeReflectionProbes(const OverlayContext& context, std::vector<entt::entity> probes)
+{
+    if (context.playMode != PlayMode::Edit) {
+        setStatus("Stop playing to bake reflection probes");
+        return;
+    }
+    const std::string& scenePath = context.scene.path();
+    if (scenePath.empty()) {
+        setStatus("Save the scene before baking reflection probes");
+        return;
+    }
+    entt::registry& registry = context.scene.registry();
+    if (probes.empty()) {
+        for (const entt::entity e : registry.view<ReflectionProbe>(entt::exclude<Disabled>))
+            probes.push_back(e);
+        if (probes.empty()) {
+            setStatus("No Reflection Probes to bake");
+            return;
+        }
+    }
+    const ComponentInfo* info = context.components.find("ReflectionProbe");
+    const auto field = info ? std::find_if(info->fields.begin(), info->fields.end(),
+                                           [](const FieldInfo& f) { return f.key == "texture"; })
+                            : std::vector<FieldInfo>::const_iterator();
+    if (!info || field == info->fields.end())
+        return;
+
+    const std::filesystem::path scene(scenePath);
+    const std::filesystem::path folder = scene.parent_path() / scene.stem();
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (ec) {
+        setStatus("Can't create " + folder.string() + ": " + ec.message());
+        return;
+    }
+
+    GpuScope scope(context.renderer.profiler(), "Bake reflection probes");
+    std::vector<std::unique_ptr<EditCommand>> commands;
+    int baked = 0;
+    for (const entt::entity e : probes) {
+        if (!registry.valid(e) || !registry.all_of<ReflectionProbe, WorldTransform, Uuid>(e))
+            continue;
+        ReflectionProbe& probe = registry.get<ReflectionProbe>(e);
+        const glm::vec3 position(registry.get<WorldTransform>(e).matrix[3]);
+        // Twice the reflection size, so the prefilter's mirror mip is a clean downsample
+        const CubemapData cube =
+            context.renderer.captureCubemap(position, context.renderer.reflectionSize() * 2, probe.nearClip, probe.farClip);
+        char name[64];
+        std::snprintf(name, sizeof(name), "ReflectionProbe-%016llx.hdr",
+                      static_cast<unsigned long long>(registry.get<Uuid>(e).value));
+        const std::filesystem::path file = folder / name;
+        if (cube.size == 0 || !saveHdr(file.string(), stripFromCubemap(cube))) {
+            setStatus("Failed to write " + file.string());
+            continue;
+        }
+        const std::string ref = assetops::toRef(file);
+        context.assets.reloadEnvironment(ref);
+        if (probe.texture != ref) {
+            const FieldValue before = probe.texture;
+            probe.texture = ref;
+            commands.push_back(setFieldCommand(context.scene, e, *info, *field, before, FieldValue(ref)));
+        }
+        ++baked;
+    }
+    if (!commands.empty())
+        m_history.push(groupCommand(baked == 1 ? "Bake Reflection Probe" : "Bake Reflection Probes", std::move(commands)));
+    m_projectPanel.refresh();
+    if (baked > 0)
+        setStatus("Baked " + std::to_string(baked) + (baked == 1 ? " reflection probe" : " reflection probes"));
 }
 
 void Editor::openAnimationViewer(const OverlayContext& context, const std::string& model, const std::string& material,

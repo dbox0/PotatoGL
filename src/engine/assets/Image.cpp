@@ -58,3 +58,11 @@ bool savePng(const std::string& path, const ImageData& image)
         return false;
     return stbi_write_png(path.c_str(), image.width, image.height, 4, image.rgba.data(), image.width * 4) != 0;
 }
+
+bool saveHdr(const std::string& path, const HdrImageData& image)
+{
+    if (image.width <= 0 || image.height <= 0 ||
+        image.rgb.size() < static_cast<std::size_t>(image.width) * image.height * 3)
+        return false;
+    return stbi_write_hdr(path.c_str(), image.width, image.height, 3, image.rgb.data()) != 0;
+}

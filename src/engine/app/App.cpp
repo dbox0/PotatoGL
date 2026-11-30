@@ -333,11 +333,13 @@ void App::syncSkybox(const Scene& scene)
     out.intensity = sky.intensity;
     out.rotationDeg = sky.rotation;
     out.sunSize = sky.sunSize;
+    out.reflectionIntensity = sky.reflectionIntensity;
     out.time = static_cast<float>(potato::Time::realtimeSinceStartup());
     const AssetCache::Environment* environment = nullptr;
     if ((sky.type == Renderer::SkyType::Cubemap || sky.type == Renderer::SkyType::Custom) && !sky.texture.empty()) {
         environment = &m_assets.environment(sky.texture);
         out.cubemap = environment->cubemap;
+        out.cubemapVersion = environment->version;
     }
     if (sky.type == Renderer::SkyType::Custom && !sky.shader.empty())
         out.shader = resourcePath(sky.shader);
@@ -358,6 +360,33 @@ void App::syncSkybox(const Scene& scene)
     }
     m_renderer->setAmbient(ambientSky * sky.ambientIntensity, ambientGround * sky.ambientIntensity);
     m_renderer->setSkybox(std::move(out));
+}
+
+// Probes without a loadable cubemap (not baked yet) leave the sky's reflection in place
+void App::syncReflectionProbes(const Scene& scene)
+{
+    m_renderer->clearReflectionProbes();
+    auto probes = scene.registry().view<const WorldTransform, const ReflectionProbe>(entt::exclude<Disabled>);
+    for (auto [entity, world, probe] : probes.each()) {
+        if (probe.texture.empty())
+            continue;
+        const AssetCache::Environment& environment = m_assets.environment(probe.texture);
+        if (environment.cubemap == 0)
+            continue;
+        Renderer::ReflectionProbe out;
+        out.cubemap = environment.cubemap;
+        out.version = environment.version;
+        out.position = glm::vec3(world.matrix[3]);
+        const glm::vec3 center = out.position + probe.boxOffset;
+        const glm::vec3 half = glm::abs(probe.boxSize) * 0.5f;
+        out.boxMin = center - half;
+        out.boxMax = center + half;
+        out.blendDistance = probe.blendDistance;
+        out.intensity = probe.intensity;
+        out.importance = probe.importance;
+        out.boxProjection = probe.boxProjection;
+        m_renderer->addReflectionProbe(out);
+    }
 }
 
 // Without a game camera the editor camera stands in
@@ -514,6 +543,7 @@ void App::run()
             syncRenderInstances(scene);
             syncRenderLights(scene);
             syncSkybox(scene);
+            syncReflectionProbes(scene);
         }
         // Skinning runs once here, not per view
         m_renderer->beginFrame();

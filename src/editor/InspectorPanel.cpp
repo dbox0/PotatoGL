@@ -544,6 +544,15 @@ void InspectorPanel::drawComponent(const ComponentInfo& info, Scene& scene, entt
                 ImGui::TextDisabled("Plays the clip; set a Controller for a state machine");
             }
         }
+        if (info.id == "ReflectionProbe") {
+            if (ImGui::Button(m_targets.size() > 1 ? "Bake Selected" : "Bake", ImVec2(-1.0f, 0.0f))) {
+                for (const entt::entity t : m_targets) {
+                    if (registry.all_of<ReflectionProbe>(t))
+                        m_requests.bakeProbes.push_back(t);
+                }
+            }
+            ImGui::SetItemTooltip("Captures the scene from this object into a cubemap next to the scene file");
+        }
         if (info.id == "SkinnedMeshRenderer") {
             const SkinnedMeshRenderer& skinned = registry.get<SkinnedMeshRenderer>(e);
             ImGui::BeginDisabled(!skinned.skeleton);

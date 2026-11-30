@@ -6,6 +6,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +18,20 @@ static glm::vec3 transformExtent(const glm::mat4& m, const glm::vec3& extent)
 {
     return glm::abs(glm::vec3(m[0])) * extent.x + glm::abs(glm::vec3(m[1])) * extent.y +
            glm::abs(glm::vec3(m[2])) * extent.z;
+}
+
+// Maps NDC (x, y, 1) of a cube face, as rendered into it, to the face's world directions:
+// x and y follow the face's s and t texture axes (cubemapDirection), z points at its centre
+static glm::mat3 cubeFaceBasis(int face)
+{
+    switch (face) {
+    case 0: return {{0.0f, 0.0f, -1.0f}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+    case 1: return {{0.0f, 0.0f, 1.0f}, {0.0f, -1.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}};
+    case 2: return {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}};
+    case 3: return {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, -1.0f}, {0.0f, -1.0f, 0.0f}};
+    case 4: return {{1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    default: return {{-1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}};
+    }
 }
 
 // Orphans the buffer and refills it, doubling its capacity until the data fits
@@ -39,8 +54,11 @@ Renderer::Renderer(const Config& config)
       m_skinnedIndirect(config.draws),
       m_skinnedHighlightIndirect(config.draws),
       m_textures(config.textureSize, config.textureSize, config.textureLayers),
-      m_drawSsboCapacity(std::max<GLsizeiptr>(config.draws, 1))
+      m_drawSsboCapacity(std::max<GLsizeiptr>(config.draws, 1)),
+      m_reflectionSize(static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::clamp(config.reflectionSize, 16, 2048)))))
 {
+    // Mips down to 8 texels: the roughest ones are blurry enough that smaller adds nothing
+    m_reflectionLevels = std::max(1, std::countr_zero(static_cast<unsigned>(m_reflectionSize)) - 2);
     glGenBuffers(1, &m_drawSsbo);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_drawSsbo);
     glBufferData(GL_SHADER_STORAGE_BUFFER, m_drawSsboCapacity * sizeof(DrawData), nullptr, GL_DYNAMIC_DRAW);
@@ -49,6 +67,9 @@ Renderer::Renderer(const Config& config)
     glGenBuffers(1, &m_clusterLightSsbo);
     glGenBuffers(1, &m_materialSsbo);
     glGenBuffers(1, &m_cullItemSsbo);
+    glGenBuffers(1, &m_probeSsbo);
+    glGenFramebuffers(1, &m_reflectionFbo);
+    streamBuffer(m_probeSsbo, m_probeSsboBytes, nullptr, 0);
     streamBuffer(m_lightSsbo, m_lightSsboBytes, nullptr, 0);
     streamBuffer(m_clusterSsbo, m_clusterSsboBytes, nullptr, 0);
     streamBuffer(m_clusterLightSsbo, m_clusterLightSsboBytes, nullptr, 0);
@@ -83,7 +104,8 @@ std::unique_ptr<Renderer> Renderer::create(const Config& config)
         !renderer->m_spriteShader.load(enginePath("shaders/sprite.vert"), enginePath("shaders/sprite.frag")) ||
         !renderer->m_spritePickShader.load(enginePath("shaders/sprite.vert"), enginePath("shaders/spritePick.frag")) ||
         !renderer->m_skyProceduralShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/skybox/procedural.frag")) ||
-        !renderer->m_skyCubemapShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/skybox/cubemap.frag")))
+        !renderer->m_skyCubemapShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/skybox/cubemap.frag")) ||
+        !renderer->m_prefilterShader.load(enginePath("shaders/skybox.vert"), enginePath("shaders/prefilter.frag")))
         return nullptr;
     renderer->onShadersLoaded();
 
@@ -115,6 +137,11 @@ Renderer::~Renderer()
     glDeleteBuffers(1, &m_clusterLightSsbo);
     glDeleteBuffers(1, &m_materialSsbo);
     glDeleteBuffers(1, &m_cullItemSsbo);
+    glDeleteBuffers(1, &m_probeSsbo);
+    glDeleteFramebuffers(1, &m_reflectionFbo);
+    glDeleteTextures(1, &m_reflectionArray);
+    glDeleteTextures(1, &m_skyCapture);
+    m_captureTarget.release();
     glDeleteVertexArrays(1, &m_emptyVao);
     glDeleteBuffers(1, &m_spriteVbo);
     glDeleteVertexArrays(1, &m_spriteVao);
@@ -154,6 +181,15 @@ void Renderer::onShadersLoaded()
     m_dilateWidthLocation = m_dilateShader.uniformLocation("uWidth");
     m_outlineColorLocation = m_outlineShader.uniformLocation("uColor");
     m_outlineWidthLocation = m_outlineShader.uniformLocation("uWidth");
+    m_shader.setInt("uReflections", 2);
+    m_reflectionsEnabledLocation = m_shader.uniformLocation("uReflectionsEnabled");
+    m_probeCountLocation = m_shader.uniformLocation("uProbeCount");
+    m_reflectionMaxLodLocation = m_shader.uniformLocation("uReflectionMaxLod");
+    m_skyReflectionIntensityLocation = m_shader.uniformLocation("uSkyReflectionIntensity");
+    m_prefilterRoughnessLocation = m_prefilterShader.uniformLocation("uRoughness");
+    m_prefilterSourceSizeLocation = m_prefilterShader.uniformLocation("uSourceSize");
+    m_prefilterTargetSizeLocation = m_prefilterShader.uniformLocation("uTargetSize");
+    m_prefilterRayBasisLocation = m_prefilterShader.uniformLocation("uRayBasis");
 }
 
 const std::string& Renderer::shaderError() const
@@ -178,6 +214,8 @@ const std::string& Renderer::shaderError() const
         return m_skyProceduralShader.lastError();
     if (!m_skyCubemapShader.lastError().empty())
         return m_skyCubemapShader.lastError();
+    if (!m_prefilterShader.lastError().empty())
+        return m_prefilterShader.lastError();
     if (m_skybox.type == SkyType::Custom) {
         if (const auto it = m_customSkyShaders.find(m_skybox.shader);
             it != m_customSkyShaders.end() && !it->second->lastError().empty())
@@ -685,22 +723,8 @@ void Renderer::drawSky(const ViewMatrices& view)
         viewRays[2] = glm::vec3(p[2][0] / p[0][0], p[2][1] / p[1][1], -1.0f);
     }
     const glm::mat3 rotation(glm::rotate(glm::mat4(1.0f), glm::radians(-m_skybox.rotationDeg), glm::vec3(0.0f, 1.0f, 0.0f)));
-    const glm::mat3 rayBasis = rotation * glm::mat3(glm::inverse(view.view)) * viewRays;
-    const glm::vec3 sunDirection = rotation * m_sunDirection;
-
     shader->use();
-    glUniformMatrix3fv(shader->uniformLocation("uRayBasis"), 1, GL_FALSE, &rayBasis[0][0]);
-    glUniform3fv(shader->uniformLocation("uZenithColor"), 1, &m_skybox.zenith.x);
-    glUniform3fv(shader->uniformLocation("uHorizonColor"), 1, &m_skybox.horizon.x);
-    glUniform3fv(shader->uniformLocation("uGroundColor"), 1, &m_skybox.ground.x);
-    glUniform3fv(shader->uniformLocation("uSunDirection"), 1, &sunDirection.x);
-    glUniform3fv(shader->uniformLocation("uSunRadiance"), 1, &m_sunRadiance.x);
-    glUniform1f(shader->uniformLocation("uSunSize"), m_skybox.sunSize);
-    glUniform3fv(shader->uniformLocation("uTint"), 1, &m_skybox.tint.x);
-    glUniform1f(shader->uniformLocation("uIntensity"), m_skybox.intensity);
-    glUniform1f(shader->uniformLocation("uTime"), m_skybox.time);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, m_skybox.cubemap);
+    setSkyUniforms(*shader, rotation * glm::mat3(glm::inverse(view.view)) * viewRays);
 
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
@@ -710,6 +734,279 @@ void Renderer::drawSky(const ViewMatrices& view)
     glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
+}
+
+void Renderer::setSkyUniforms(const Shader& shader, const glm::mat3& rayBasis) const
+{
+    const glm::mat3 rotation(glm::rotate(glm::mat4(1.0f), glm::radians(-m_skybox.rotationDeg), glm::vec3(0.0f, 1.0f, 0.0f)));
+    const glm::vec3 sunDirection = rotation * m_sunDirection;
+    glUniformMatrix3fv(shader.uniformLocation("uRayBasis"), 1, GL_FALSE, &rayBasis[0][0]);
+    glUniform3fv(shader.uniformLocation("uZenithColor"), 1, &m_skybox.zenith.x);
+    glUniform3fv(shader.uniformLocation("uHorizonColor"), 1, &m_skybox.horizon.x);
+    glUniform3fv(shader.uniformLocation("uGroundColor"), 1, &m_skybox.ground.x);
+    glUniform3fv(shader.uniformLocation("uSunDirection"), 1, &sunDirection.x);
+    glUniform3fv(shader.uniformLocation("uSunRadiance"), 1, &m_sunRadiance.x);
+    glUniform1f(shader.uniformLocation("uSunSize"), m_skybox.sunSize);
+    glUniform3fv(shader.uniformLocation("uTint"), 1, &m_skybox.tint.x);
+    glUniform1f(shader.uniformLocation("uIntensity"), m_skybox.intensity);
+    glUniform1f(shader.uniformLocation("uTime"), m_skybox.time);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, m_skybox.cubemap);
+}
+
+// Everything that changes how the sky looks, except time: animated custom skies reflect
+// the moment they were captured
+bool Renderer::skyCaptureCurrent() const
+{
+    const Skybox& a = m_capturedSky;
+    const Skybox& b = m_skybox;
+    return m_skyCaptureValid && a.type == b.type && a.cubemap == b.cubemap && a.cubemapVersion == b.cubemapVersion &&
+           a.shader == b.shader && a.zenith == b.zenith && a.horizon == b.horizon && a.ground == b.ground &&
+           a.color == b.color && a.tint == b.tint && a.intensity == b.intensity && a.rotationDeg == b.rotationDeg &&
+           a.sunSize == b.sunSize && m_capturedSunDirection == m_sunDirection && m_capturedSunRadiance == m_sunRadiance;
+}
+
+bool Renderer::reserveReflectionLayers(int layers)
+{
+    if (layers <= m_reflectionCapacity && m_reflectionArray != 0)
+        return false;
+    const int capacity = static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::max(layers, 4))));
+    glDeleteTextures(1, &m_reflectionArray);
+    glGenTextures(1, &m_reflectionArray);
+    glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, m_reflectionArray);
+    glTexStorage3D(GL_TEXTURE_CUBE_MAP_ARRAY, m_reflectionLevels, GL_R11F_G11F_B10F, m_reflectionSize, m_reflectionSize,
+                   capacity * 6);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    for (const GLenum wrap : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R})
+        glTexParameteri(GL_TEXTURE_CUBE_MAP_ARRAY, wrap, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, 0);
+    m_reflectionCapacity = capacity;
+    return true;
+}
+
+// The sky pass's program drawn into each face (Solid Color: cleared to it), then mipmapped
+// for the prefilter's filtered importance sampling
+void Renderer::captureSky()
+{
+    const int size = m_reflectionSize;
+    if (m_skyCapture == 0) {
+        glGenTextures(1, &m_skyCapture);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_skyCapture);
+        glTexStorage2D(GL_TEXTURE_CUBE_MAP, std::countr_zero(static_cast<unsigned>(size)) + 1, GL_RGBA16F, size, size);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        for (const GLenum wrap : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R})
+            glTexParameteri(GL_TEXTURE_CUBE_MAP, wrap, GL_CLAMP_TO_EDGE);
+    }
+    const Shader* shader = skyShader();
+    const glm::mat3 rotation(glm::rotate(glm::mat4(1.0f), glm::radians(-m_skybox.rotationDeg), glm::vec3(0.0f, 1.0f, 0.0f)));
+    const glm::vec4 clear(m_skybox.color * m_skybox.intensity, 1.0f);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, m_reflectionFbo);
+    glViewport(0, 0, size, size);
+    glDisable(GL_DEPTH_TEST);
+    glBindVertexArray(m_emptyVao);
+    if (shader)
+        shader->use();
+    for (int face = 0; face < 6; ++face) {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, m_skyCapture, 0);
+        if (!shader) {
+            glClearBufferfv(GL_COLOR, 0, &clear.x);
+            continue;
+        }
+        setSkyUniforms(*shader, rotation * cubeFaceBasis(face));
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, m_skyCapture);
+    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+
+    m_capturedSky = m_skybox;
+    m_capturedSunDirection = m_sunDirection;
+    m_capturedSunRadiance = m_sunRadiance;
+    m_skyCaptureValid = true;
+}
+
+// Mip m gets perceptual roughness m / (levels - 1), matching the shader's lod
+void Renderer::prefilterInto(GLuint source, int layer)
+{
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, source);
+    GLint sourceSize = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_TEXTURE_WIDTH, &sourceSize);
+    if (sourceSize <= 0) {
+        glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+        return;
+    }
+    m_prefilterShader.use();
+    glUniform1f(m_prefilterSourceSizeLocation, static_cast<float>(sourceSize));
+    glBindFramebuffer(GL_FRAMEBUFFER, m_reflectionFbo);
+    glDisable(GL_DEPTH_TEST);
+    glBindVertexArray(m_emptyVao);
+    for (int level = 0; level < m_reflectionLevels; ++level) {
+        const int size = m_reflectionSize >> level;
+        glViewport(0, 0, size, size);
+        glUniform1f(m_prefilterRoughnessLocation,
+                    m_reflectionLevels > 1 ? static_cast<float>(level) / static_cast<float>(m_reflectionLevels - 1) : 0.0f);
+        glUniform1f(m_prefilterTargetSizeLocation, static_cast<float>(size));
+        for (int face = 0; face < 6; ++face) {
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, m_reflectionArray, level, layer * 6 + face);
+            const glm::mat3 basis = cubeFaceBasis(face);
+            glUniformMatrix3fv(m_prefilterRayBasisLocation, 1, GL_FALSE, &basis[0][0]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    }
+    glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0, 0, 0);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+}
+
+void Renderer::updateReflections()
+{
+    if (!m_reflectionsEnabled)
+        return;
+    GpuScope scope(m_profiler, "Reflections");
+
+    // Probe cubemaps keep their layer while some probe uses them; new ones take free layers
+    if (m_probesEnabled) {
+        for (ProbeLayer& entry : m_probeLayers)
+            entry.used = false;
+        for (const ReflectionProbe& probe : m_probes) {
+            auto it = std::find_if(m_probeLayers.begin(), m_probeLayers.end(),
+                                   [&](const ProbeLayer& e) { return e.cubemap == probe.cubemap; });
+            if (it == m_probeLayers.end()) {
+                m_probeLayers.push_back({probe.cubemap, probe.version, 0, false, true});
+                continue;
+            }
+            it->used = true;
+            if (it->version != probe.version) {
+                it->version = probe.version;
+                it->filtered = false;
+            }
+        }
+        std::erase_if(m_probeLayers, [](const ProbeLayer& e) { return !e.used; });
+        std::vector<bool> taken(m_probeLayers.size() + 1, false);
+        taken[0] = true;  // the sky
+        for (const ProbeLayer& entry : m_probeLayers) {
+            if (entry.layer > 0 && static_cast<std::size_t>(entry.layer) < taken.size())
+                taken[static_cast<std::size_t>(entry.layer)] = true;
+        }
+        int layers = 1;
+        for (ProbeLayer& entry : m_probeLayers) {
+            if (entry.layer <= 0 || static_cast<std::size_t>(entry.layer) >= taken.size()) {
+                const auto free = std::find(taken.begin(), taken.end(), false);
+                entry.layer = static_cast<int>(free - taken.begin());
+                *free = true;
+                entry.filtered = false;
+            }
+            layers = std::max(layers, entry.layer + 1);
+        }
+        if (reserveReflectionLayers(layers)) {
+            m_skyCaptureValid = false;
+            for (ProbeLayer& entry : m_probeLayers)
+                entry.filtered = false;
+        }
+    } else if (reserveReflectionLayers(1)) {
+        m_skyCaptureValid = false;
+    }
+
+    if (!skyCaptureCurrent()) {
+        captureSky();
+        prefilterInto(m_skyCapture, 0);
+    }
+    if (!m_probesEnabled)
+        return;
+    for (ProbeLayer& entry : m_probeLayers) {
+        if (!entry.filtered) {
+            prefilterInto(entry.cubemap, entry.layer);
+            entry.filtered = true;
+        }
+    }
+
+    m_probeOrder.resize(m_probes.size());
+    for (std::uint32_t i = 0; i < m_probeOrder.size(); ++i)
+        m_probeOrder[i] = i;
+    const auto volume = [](const ReflectionProbe& p) {
+        const glm::vec3 size = glm::max(p.boxMax - p.boxMin, glm::vec3(0.0f));
+        return size.x * size.y * size.z;
+    };
+    std::stable_sort(m_probeOrder.begin(), m_probeOrder.end(), [&](std::uint32_t a, std::uint32_t b) {
+        const ReflectionProbe& pa = m_probes[a];
+        const ReflectionProbe& pb = m_probes[b];
+        if (pa.importance != pb.importance)
+            return pa.importance > pb.importance;
+        return volume(pa) < volume(pb);
+    });
+    m_gpuProbes.clear();
+    for (const std::uint32_t index : m_probeOrder) {
+        const ReflectionProbe& p = m_probes[index];
+        const auto it = std::find_if(m_probeLayers.begin(), m_probeLayers.end(),
+                                     [&](const ProbeLayer& e) { return e.cubemap == p.cubemap; });
+        m_gpuProbes.push_back({glm::vec4(glm::min(p.boxMin, p.boxMax), static_cast<float>(it->layer)),
+                               glm::vec4(glm::max(p.boxMin, p.boxMax), std::max(p.blendDistance, 0.0f)),
+                               glm::vec4(p.position, p.boxProjection ? 1.0f : 0.0f),
+                               glm::vec4(std::max(p.intensity, 0.0f), 0.0f, 0.0f, 0.0f)});
+    }
+    streamBuffer(m_probeSsbo, m_probeSsboBytes, m_gpuProbes.data(),
+                 static_cast<GLsizeiptr>(m_gpuProbes.size() * sizeof(GpuReflectionProbe)));
+}
+
+CubemapData Renderer::captureCubemap(const glm::vec3& position, int size, float nearPlane, float farPlane)
+{
+    CubemapData cube;
+    if (size <= 0)
+        return cube;
+    m_captureTarget.resize(size, size);
+    if (!m_captureTarget.valid())
+        return cube;
+    const bool probes = m_probesEnabled;
+    const float renderScale = m_renderScale;
+    m_probesEnabled = false;
+    m_renderScale = 1.0f;
+
+    // Same format as the HDR target, so faces copy over as they are
+    GLuint faces = 0;
+    glGenTextures(1, &faces);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, faces);
+    glTexStorage2D(GL_TEXTURE_CUBE_MAP, 1, GL_R11F_G11F_B10F, size, size);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+
+    const float n = std::max(nearPlane, 1e-3f);
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, n, std::max(farPlane, n * 2.0f));
+    for (int face = 0; face < 6; ++face) {
+        // Rows: the face's right (s), up (t) and back axes; a rotation for every face
+        const glm::mat3 basis = cubeFaceBasis(face);
+        const glm::mat3 rotation = glm::transpose(glm::mat3(basis[0], basis[1], -basis[2]));
+        glm::mat4 view(rotation);
+        view[3] = glm::vec4(-(rotation * position), 1.0f);
+        render(ViewMatrices{view, proj}, m_captureTarget);
+        glCopyImageSubData(m_captureTarget.hdrTexture(), GL_TEXTURE_2D, 0, 0, 0, 0, faces, GL_TEXTURE_CUBE_MAP, 0, 0, 0,
+                           face, size, size, 1);
+    }
+
+    cube.size = size;
+    glBindTexture(GL_TEXTURE_CUBE_MAP, faces);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    for (int face = 0; face < 6; ++face) {
+        std::vector<float>& pixels = cube.faces[static_cast<std::size_t>(face)];
+        pixels.resize(static_cast<std::size_t>(size) * size * 3);
+        glGetTexImage(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB, GL_FLOAT, pixels.data());
+    }
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    glDeleteTextures(1, &faces);
+    computeHemisphereAverages(cube);
+
+    m_probesEnabled = probes;
+    m_renderScale = renderScale;
+    return cube;
 }
 
 void Renderer::setLightingUniforms(const Shader& shader, const glm::mat4& viewProj, const glm::vec4& eye,
@@ -1080,6 +1377,7 @@ void Renderer::drawScene(bool highlightedOnly) const
 void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width, int height)
 {
     prepare();
+    updateReflections();
     RenderTarget* scene = target;
     if (!scene) {
         m_windowTarget.resize(width, height);
@@ -1150,6 +1448,13 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_clusterSsbo);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_clusterLightSsbo);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_materialSsbo);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_probeSsbo);
+        glUniform1i(m_reflectionsEnabledLocation, m_reflectionsEnabled ? 1 : 0);
+        glUniform1i(m_probeCountLocation, m_probesEnabled ? static_cast<GLint>(m_gpuProbes.size()) : 0);
+        glUniform1f(m_reflectionMaxLodLocation, static_cast<float>(m_reflectionLevels - 1));
+        glUniform1f(m_skyReflectionIntensityLocation, m_skybox.reflectionIntensity);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, m_reflectionArray);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture());
         m_textures.bind(0);
@@ -1257,6 +1562,8 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     const PostProcessSettings post = m_post;
     const float renderScale = m_renderScale;
     const bool shadows = m_shadowSettings.enabled, prepass = m_depthPrepass;
+    const bool reflections = m_reflectionsEnabled;
+    m_reflectionsEnabled = false;
 
     const glm::vec3 back = glm::normalize(from);
     const glm::vec3 side = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), back));
@@ -1307,6 +1614,7 @@ void Renderer::renderPreview(ModelId model, MaterialId material, RenderTarget& t
     m_renderScale = renderScale;
     m_shadowSettings.enabled = shadows;
     m_depthPrepass = prepass;
+    m_reflectionsEnabled = reflections;
     m_drawsDirty = true;
     m_lightsDirty = true;
 }
@@ -1410,7 +1718,11 @@ void Renderer::reloadShaders()
     m_skyCubemapShader.reload();
     for (auto& [path, shader] : m_customSkyShaders)
         shader->reload();
-    if (mesh || pick || mask || dilate || outline || tonemap || depth || cull)
+    const bool prefilter = m_prefilterShader.reload();
+    m_skyCaptureValid = false;
+    for (ProbeLayer& entry : m_probeLayers)
+        entry.filtered = false;
+    if (mesh || pick || mask || dilate || outline || tonemap || depth || cull || prefilter)
         onShadersLoaded();
 }
 
@@ -1437,8 +1749,17 @@ void Renderer::pollShaderChanges()
     bool sky = m_skyProceduralShader.reloadIfChanged() | m_skyCubemapShader.reloadIfChanged();
     for (auto& [path, shader] : m_customSkyShaders)
         sky = shader->reloadIfChanged() || sky;
-    if (sky)
+    if (sky) {
+        m_skyCaptureValid = false;
         std::printf("Skybox shaders reloaded\n");
+    }
+    if (m_prefilterShader.reloadIfChanged()) {
+        onShadersLoaded();
+        m_skyCaptureValid = false;
+        for (ProbeLayer& entry : m_probeLayers)
+            entry.filtered = false;
+        std::printf("Reflection prefilter reloaded\n");
+    }
     if (skin) {
         for (Skin& s : m_skins)
             s.dirty = s.model != InvalidModel;
@@ -1475,5 +1796,9 @@ Renderer::Stats Renderer::stats() const
     s.visibleTransparent = m_statTransparent;
     s.skinnedVertices = m_skinned.outputVertexCount();
     s.skinnedThisFrame = m_skinnedVerticesLastFrame;
+    s.reflectionProbes = m_probes.size();
+    s.reflectionLayers = 1 + static_cast<int>(m_probeLayers.size());
+    s.reflectionLayerCapacity = m_reflectionCapacity;
+    s.reflectionSize = m_reflectionSize;
     return s;
 }

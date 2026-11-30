@@ -18,6 +18,9 @@ the scene is used; without one the default procedural sky is drawn.
 lower halves, or the procedural colors. Turn it off to set `ambientSky` / `ambientGround`
 yourself. All colors are linear.
 
+The sky is also what surfaces reflect, wherever no Reflection Probe covers them;
+`reflectionIntensity` scales it. See [Reflections](Reflections.md).
+
 ## Custom skybox shaders
 
 A skybox shader is a fragment shader in your assets. The engine supplies the vertex shader

@@ -38,6 +38,7 @@ public:
         };
         std::optional<Viewer> openAnimationViewer;
         bool refreshProject = false;  // files were written; rescan the Project view
+        std::vector<entt::entity> bakeProbes;  // Reflection Probes to bake
         std::vector<std::string> errors;
     };
 

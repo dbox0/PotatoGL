@@ -228,7 +228,20 @@ void registerSceneComponents(ComponentRegistry& components)
         .field<&Skybox::ambientFromSky>("ambientFromSky")
         .field<&Skybox::ambientSky>("ambientSky", 0.01f).color()
         .field<&Skybox::ambientGround>("ambientGround", 0.01f).color()
-        .field<&Skybox::ambientIntensity>("ambientIntensity", 0.01f);
+        .field<&Skybox::ambientIntensity>("ambientIntensity", 0.01f)
+        .field<&Skybox::reflectionIntensity>("reflectionIntensity", 0.01f);
+
+    components.add<ReflectionProbe>("ReflectionProbe")
+        .inCategory("Rendering")
+        .field<&ReflectionProbe::boxSize>("boxSize", 0.1f)
+        .field<&ReflectionProbe::boxOffset>("boxOffset", 0.1f)
+        .field<&ReflectionProbe::blendDistance>("blendDistance", 0.05f)
+        .field<&ReflectionProbe::boxProjection>("boxProjection")
+        .field<&ReflectionProbe::importance>("importance")
+        .field<&ReflectionProbe::intensity>("intensity", 0.01f)
+        .field<&ReflectionProbe::nearClip>("nearClip", 0.01f)
+        .field<&ReflectionProbe::farClip>("farClip", 1.0f)
+        .field<&ReflectionProbe::texture>("texture").asset(AssetKind::Texture);
 
     components.add<Disabled>("Disabled");
 

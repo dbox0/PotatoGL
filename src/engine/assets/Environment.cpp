@@ -50,26 +50,42 @@ CubemapData cubemapFromPanorama(const HdrImageData& panorama, int size)
         size = static_cast<int>(std::min(std::bit_ceil(static_cast<unsigned>(std::max(panorama.width / 4, 1))), 1024u));
     cube.size = size;
 
-    constexpr float AverageClamp = 16.0f;
-    glm::vec3 sky(0.0f), ground(0.0f);
-    float skyWeight = 0.0f, groundWeight = 0.0f;
     for (int face = 0; face < 6; ++face) {
         std::vector<float>& out = cube.faces[static_cast<std::size_t>(face)];
         out.resize(static_cast<std::size_t>(size) * size * 3);
         for (int y = 0; y < size; ++y) {
             for (int x = 0; x < size; ++x) {
-                const glm::vec3 d = cubemapDirection(face, x, y, size);
-                const float length2 = glm::dot(d, d);
-                const glm::vec3 dir = d / std::sqrt(length2);
-                const glm::vec3 radiance = samplePanorama(panorama, dir);
+                const glm::vec3 radiance = samplePanorama(panorama, glm::normalize(cubemapDirection(face, x, y, size)));
                 float* p = &out[(static_cast<std::size_t>(y) * size + x) * 3];
                 p[0] = radiance.r;
                 p[1] = radiance.g;
                 p[2] = radiance.b;
+            }
+        }
+    }
+    computeHemisphereAverages(cube);
+    return cube;
+}
 
+void computeHemisphereAverages(CubemapData& cube)
+{
+    constexpr float AverageClamp = 16.0f;
+    const int size = cube.size;
+    glm::vec3 sky(0.0f), ground(0.0f);
+    float skyWeight = 0.0f, groundWeight = 0.0f;
+    for (int face = 0; face < 6; ++face) {
+        const std::vector<float>& pixels = cube.faces[static_cast<std::size_t>(face)];
+        if (pixels.size() < static_cast<std::size_t>(size) * size * 3)
+            continue;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const glm::vec3 d = cubemapDirection(face, x, y, size);
+                const float length2 = glm::dot(d, d);
+                const glm::vec3 dir = d / std::sqrt(length2);
+                const float* p = &pixels[(static_cast<std::size_t>(y) * size + x) * 3];
                 // Texel solid angle ~ 1 / |d|^3 on a unit face
                 const float solidAngle = 1.0f / (length2 * std::sqrt(length2));
-                const glm::vec3 clamped = glm::min(radiance, glm::vec3(AverageClamp));
+                const glm::vec3 clamped = glm::min(glm::vec3(p[0], p[1], p[2]), glm::vec3(AverageClamp));
                 const float w = std::abs(dir.y) * solidAngle;
                 if (dir.y >= 0.0f) {
                     sky += clamped * w;
@@ -83,5 +99,51 @@ CubemapData cubemapFromPanorama(const HdrImageData& panorama, int size)
     }
     cube.skyAverage = skyWeight > 0.0f ? sky / skyWeight : glm::vec3(0.0f);
     cube.groundAverage = groundWeight > 0.0f ? ground / groundWeight : glm::vec3(0.0f);
+}
+
+bool isCubemapStrip(int width, int height)
+{
+    return height > 0 && width == height * 6;
+}
+
+CubemapData cubemapFromStrip(const HdrImageData& strip)
+{
+    CubemapData cube;
+    if (!isCubemapStrip(strip.width, strip.height) ||
+        strip.rgb.size() < static_cast<std::size_t>(strip.width) * strip.height * 3)
+        return cube;
+    const int size = strip.height;
+    cube.size = size;
+    const std::size_t row = static_cast<std::size_t>(size) * 3;
+    for (int face = 0; face < 6; ++face) {
+        std::vector<float>& out = cube.faces[static_cast<std::size_t>(face)];
+        out.resize(row * size);
+        for (int y = 0; y < size; ++y) {
+            const float* src = &strip.rgb[(static_cast<std::size_t>(y) * strip.width + static_cast<std::size_t>(face) * size) * 3];
+            std::copy(src, src + row, out.begin() + static_cast<std::ptrdiff_t>(y * row));
+        }
+    }
+    computeHemisphereAverages(cube);
     return cube;
+}
+
+HdrImageData stripFromCubemap(const CubemapData& cube)
+{
+    HdrImageData strip;
+    const int size = cube.size;
+    if (size <= 0)
+        return strip;
+    strip.width = size * 6;
+    strip.height = size;
+    strip.rgb.assign(static_cast<std::size_t>(strip.width) * size * 3, 0.0f);
+    const std::size_t row = static_cast<std::size_t>(size) * 3;
+    for (int face = 0; face < 6; ++face) {
+        const std::vector<float>& in = cube.faces[static_cast<std::size_t>(face)];
+        if (in.size() < row * size)
+            continue;
+        for (int y = 0; y < size; ++y)
+            std::copy(in.begin() + static_cast<std::ptrdiff_t>(y * row), in.begin() + static_cast<std::ptrdiff_t>((y + 1) * row),
+                      strip.rgb.begin() + static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * strip.width + static_cast<std::size_t>(face) * size) * 3));
+    }
+    return strip;
 }

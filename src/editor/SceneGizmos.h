@@ -10,8 +10,9 @@ struct PhysicsDebugLine;
 class Selection;
 struct ImDrawList;
 
-// Scene view overlay for objects with no mesh: an icon on every light and camera, and the
-// light's range / cone or the camera's frustum on selected ones. Icons can be clicked.
+// Scene view overlay for objects with no mesh: an icon on every light, camera and reflection
+// probe, and the light's range / cone, the camera's frustum or the probe's box on selected
+// ones. Icons can be clicked.
 class SceneGizmos
 {
 private:

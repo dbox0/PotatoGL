@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/AssetTypes.h"
+#include "engine/assets/Environment.h"
 #include "engine/assets/Model.h"
 #include "engine/gfx/DrawData.h"
 #include "engine/gfx/GeometryBuffer.h"
@@ -51,6 +52,7 @@ public:
         GLsizeiptr draws = 1024;
         GLsizei textureLayers = 8;
         GLsizei textureSize = 1024;
+        int reflectionSize = 128;  // face size of the sky's and every probe's prefiltered cubemap
     };
 
     struct Stats
@@ -75,6 +77,9 @@ public:
         std::size_t visibleTransparent;  // of them, in the last view rendered
         GLsizeiptr skinnedVertices;    // output vertices allocated to skins
         GLsizeiptr skinnedThisFrame;   // vertices the last beginFrame skinned
+        std::size_t reflectionProbes;  // submitted, with a cubemap
+        int reflectionLayers, reflectionLayerCapacity;  // cubemap array layers: the sky + one per probe cubemap
+        int reflectionSize;
     };
 
     // Directional light only. The map covers a sphere around the first `distance` metres of the view.
@@ -155,6 +160,24 @@ public:
         float rotationDeg = 0.0f;  // about +Y
         float sunSize = 1.0f;      // procedural sun disk; 0 = none
         float time = 0.0f;         // seconds, for animated custom skies
+        std::uint64_t cubemapVersion = 0;  // change it when the cubemap's contents change
+        float reflectionIntensity = 1.0f;  // scales the sky's reflection on every surface
+    };
+
+    // A cubemap that stands in for the sky's reflection inside an axis-aligned world box,
+    // fading out over blendDistance towards its faces. Where boxes overlap, higher importance
+    // wins, then the smaller box.
+    struct ReflectionProbe
+    {
+        GLuint cubemap = 0;         // GL_TEXTURE_CUBE_MAP, mipmapped, any size; 0 = ignored
+        std::uint64_t version = 0;  // change it when the cubemap's contents change
+        glm::vec3 position{0.0f};   // where it was captured: box projection's origin
+        glm::vec3 boxMin{-5.0f};
+        glm::vec3 boxMax{5.0f};
+        float blendDistance = 1.0f;
+        float intensity = 1.0f;
+        int importance = 1;
+        bool boxProjection = false;  // reflections line up with the box's walls (rooms)
     };
 
 private:
@@ -191,6 +214,26 @@ private:
         DrawData draw;
         GLuint slot = 0;  // in m_draws, after the static and skinned slots; set by uploadDraws
         bool skinned = false;
+    };
+
+    // Matches ReflectionProbe in shaders/common/reflections.glsl
+    struct GpuReflectionProbe
+    {
+        glm::vec4 boxMin;    // w: array layer
+        glm::vec4 boxMax;    // w: blend distance
+        glm::vec4 position;  // w: 1 = box projection
+        glm::vec4 params;    // x: intensity
+    };
+    static_assert(sizeof(GpuReflectionProbe) == 64);
+
+    // A probe cubemap's layer in the reflection array
+    struct ProbeLayer
+    {
+        GLuint cubemap = 0;
+        std::uint64_t version = 0;
+        int layer = 0;
+        bool filtered = false;  // the layer holds this version
+        bool used = false;      // by a probe submitted for this frame
     };
 
     struct SkinnedSubmesh
@@ -233,6 +276,7 @@ private:
     Shader m_spritePickShader;
     Shader m_skyProceduralShader;
     Shader m_skyCubemapShader;
+    Shader m_prefilterShader;
     // Custom skybox shaders by file; kept when they fail to compile, so hot reload can fix them
     std::unordered_map<std::string, std::unique_ptr<Shader>> m_customSkyShaders;
     RenderTarget m_windowTarget;  // HDR scene for render(target = nullptr)
@@ -254,6 +298,29 @@ private:
     std::vector<GpuMaterial> m_materials;
     bool m_materialsDirty = true;
     Skybox m_skybox;
+
+    // Reflections: the sky rendered into m_skyCapture, then it and every probe's cubemap
+    // prefiltered into a layer of m_reflectionArray (GL_TEXTURE_CUBE_MAP_ARRAY, one mip per
+    // roughness step). The sky is captured again whenever it looks different.
+    int m_reflectionSize = 128;
+    int m_reflectionLevels = 1;
+    GLuint m_reflectionArray = 0;
+    int m_reflectionCapacity = 0;  // layers
+    GLuint m_skyCapture = 0;       // GL_TEXTURE_CUBE_MAP, full mip chain
+    GLuint m_reflectionFbo = 0;
+    GLuint m_probeSsbo = 0;
+    GLsizeiptr m_probeSsboBytes = 16 * sizeof(GpuReflectionProbe);
+    std::vector<ReflectionProbe> m_probes;
+    std::vector<ProbeLayer> m_probeLayers;
+    std::vector<GpuReflectionProbe> m_gpuProbes;
+    std::vector<std::uint32_t> m_probeOrder;
+    bool m_reflectionsEnabled = true;  // off in previews: the hemisphere ambient stands in
+    bool m_probesEnabled = true;       // off while capturing a probe: the sky alone
+    bool m_skyCaptureValid = false;
+    Skybox m_capturedSky;  // what m_skyCapture shows
+    glm::vec3 m_capturedSunDirection{0.0f};
+    glm::vec3 m_capturedSunRadiance{0.0f};
+    RenderTarget m_captureTarget;
     glm::vec3 m_sunDirection{0.0f, 1.0f, 0.0f};
     glm::vec3 m_sunRadiance{0.0f};
     glm::vec3 m_skyColor{0.30f, 0.36f, 0.45f};
@@ -387,6 +454,14 @@ private:
     GLint m_dilateWidthLocation = -1;
     GLint m_outlineColorLocation = -1;
     GLint m_outlineWidthLocation = -1;
+    GLint m_reflectionsEnabledLocation = -1;
+    GLint m_probeCountLocation = -1;
+    GLint m_reflectionMaxLodLocation = -1;
+    GLint m_skyReflectionIntensityLocation = -1;
+    GLint m_prefilterRoughnessLocation = -1;
+    GLint m_prefilterSourceSizeLocation = -1;
+    GLint m_prefilterTargetSizeLocation = -1;
+    GLint m_prefilterRayBasisLocation = -1;
     std::chrono::steady_clock::time_point m_lastShaderPoll;
 #ifdef NDEBUG
     bool m_shaderAutoReload = false;
@@ -423,6 +498,17 @@ private:
     // The shader m_skybox draws with; nullptr: none (SkyType::Color)
     const Shader* skyShader();
     void drawSky(const ViewMatrices& view);
+    // The sky program's uniforms and cubemap (unit 0) for rays rayBasis * (ndc.xy, 1)
+    void setSkyUniforms(const Shader& shader, const glm::mat3& rayBasis) const;
+    bool skyCaptureCurrent() const;
+    // Before the scene passes: captures the sky if it changed, prefilters what's new into the
+    // reflection array and uploads the probes in the order the shader walks them
+    void updateReflections();
+    // True if it had to reallocate, losing every layer's contents
+    bool reserveReflectionLayers(int layers);
+    void captureSky();
+    // source (a mipmapped cube map) convolved into every mip of the array's layer
+    void prefilterInto(GLuint source, int layer);
     void setLightingUniforms(const Shader& shader, const glm::mat4& viewProj, const glm::vec4& eye,
                              const glm::vec4& viewDepth, int width, int height, bool shadows) const;
     Skin* skinSlot(SkinId id);
@@ -481,6 +567,20 @@ public:
     // direction is where the light points; angles are half-angles from the cone axis
     void addSpotLight(const glm::vec3& position, const glm::vec3& direction, const glm::vec3& color,
                       float intensity, float range, float innerDeg, float outerDeg);
+
+    // Submit every frame, like lights. A probe cubemap is prefiltered the first time it's
+    // seen and again when its version changes.
+    void clearReflectionProbes() { m_probes.clear(); }
+    void addReflectionProbe(const ReflectionProbe& probe)
+    {
+        if (probe.cubemap != 0)
+            m_probes.push_back(probe);
+    }
+    // The scene as seen from position, size x size per face, linear HDR before exposure; lit
+    // by the sky's reflection only, no probes. For baking probes; uses the instances, lights
+    // and sky submitted for this frame. Empty (size 0) if it fails.
+    CubemapData captureCubemap(const glm::vec3& position, int size, float nearPlane, float farPlane);
+    int reflectionSize() const { return m_reflectionSize; }
     // Hemisphere ambient, blended by the normal's y
     void setAmbient(const glm::vec3& sky, const glm::vec3& ground)
     {

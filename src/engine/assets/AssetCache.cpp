@@ -392,7 +392,8 @@ bool AssetCache::loadEnvironment(const std::string& path, EnvironmentEntry& entr
     const std::optional<HdrImageData> image = loadImageHdr(file);
     if (!image)
         return false;
-    const CubemapData cube = cubemapFromPanorama(*image);
+    const CubemapData cube = isCubemapStrip(image->width, image->height) ? cubemapFromStrip(*image)
+                                                                         : cubemapFromPanorama(*image);
     if (cube.size == 0)
         return false;
     Environment& env = entry.environment;
@@ -411,7 +412,14 @@ bool AssetCache::loadEnvironment(const std::string& path, EnvironmentEntry& entr
     glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
     env.skyAmbient = cube.skyAverage;
     env.groundAmbient = cube.groundAverage;
+    env.version = ++m_environmentVersion;
     return true;
+}
+
+void AssetCache::reloadEnvironment(const std::string& path)
+{
+    if (const auto it = m_environments.find(path); it != m_environments.end())
+        loadEnvironment(path, it->second);
 }
 
 const AssetCache::Environment& AssetCache::environment(const std::string& path)

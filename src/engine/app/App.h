@@ -58,6 +58,7 @@ private:
     void syncRenderInstances(Scene& scene);
     void syncRenderLights(const Scene& scene);
     void syncSkybox(const Scene& scene);
+    void syncReflectionProbes(const Scene& scene);
     void resolveUiImages(Scene& scene);
     void renderToWindow();
     void updateInput();

@@ -62,6 +62,7 @@ public:
         GLuint cubemap = 0;  // GL_TEXTURE_CUBE_MAP, RGB16F, mipmapped; 0 if it can't be loaded
         glm::vec3 skyAmbient{0.0f};
         glm::vec3 groundAmbient{0.0f};
+        std::uint64_t version = 0;  // goes up whenever the cubemap's contents are reloaded
     };
 
 private:
@@ -99,6 +100,7 @@ private:
     std::unordered_map<std::string, Animation> m_animations;  // by model path; skinned models only
     std::unordered_map<std::string, std::shared_ptr<const ClipData>> m_animFiles;  // .anim; nullptr = failed
     std::uint64_t m_clipVersion = 1;
+    std::uint64_t m_environmentVersion = 0;
     std::unordered_map<std::string, std::shared_ptr<const AnimGraph>> m_graphs;  // .animgraph; nullptr = failed
     // Per (graph, skeleton) and (clip, skeleton). The keys' objects are held by the values,
     // so their addresses can't be reused while an entry lives; cleared whenever clips or
@@ -176,9 +178,12 @@ public:
     SpriteMeta spriteMeta(const std::string& path);
     // Applies right away; save also writes the .meta
     void setSpriteMeta(const std::string& path, const SpriteMeta& meta, bool save);
-    // An equirectangular panorama (.hdr, or an 8-bit image, linearized) converted to a cubemap.
+    // An equirectangular panorama (.hdr, or an 8-bit image, linearized) converted to a cubemap,
+    // or a 6:1 cubemap strip (baked reflection probes, engine/assets/Environment.h).
     // Reloaded in place when the image changes.
     const Environment& environment(const std::string& path);
+    // Loads it again now, if it was loaded before (a file just written)
+    void reloadEnvironment(const std::string& path);
     // .ttf / .otf; empty = DefaultFont. nullptr if it can't be loaded.
     Font* font(const std::string& path);
     static constexpr const char* DefaultFont = "assets/Fonts/NotoSans-Regular.ttf";

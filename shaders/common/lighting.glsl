@@ -101,10 +101,16 @@ vec3 hemisphere(vec3 dir) {
     return mix(uGroundColor, uSkyColor, dir.y * 0.5 + 0.5);
 }
 
-// Hemisphere ambient for both lobes. Rough surfaces reflect along a direction bent towards the normal.
+// Where an environment's specular lobe points: rough surfaces reflect along a direction bent
+// towards the normal
+vec3 specularDirection(vec3 n, vec3 v, float perceptualRoughness) {
+    return normalize(mix(reflect(-v, n), n, perceptualRoughness * perceptualRoughness));
+}
+
+// Hemisphere ambient for both lobes
 vec3 ambientLighting(Surface s, vec3 n, vec3 v, float perceptualRoughness) {
     float nv = max(dot(n, v), 1e-4);
-    vec3 r = normalize(mix(reflect(-v, n), n, perceptualRoughness * perceptualRoughness));
+    vec3 r = specularDirection(n, v, perceptualRoughness);
     return s.diffuse * hemisphere(n) + environmentBrdf(s.f0, perceptualRoughness, nv) * hemisphere(r);
 }
 

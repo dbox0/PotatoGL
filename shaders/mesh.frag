@@ -1,5 +1,6 @@
 #version 430 core
 #include "common/lighting.glsl"
+#include "common/reflections.glsl"
 
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -47,7 +48,13 @@ void main() {
     if (transparent && preserveSpecular)
         surface.diffuse *= alpha;
 
-    vec3 color = ambientLighting(surface, n, v, perceptualRoughness);
+    // Hemisphere diffuse ambient; specular from the reflection probes and the sky's cubemap,
+    // read at the anti-aliased roughness so distant curved surfaces don't sparkle
+    float specularRoughness = sqrt(surface.roughness);
+    float nv = max(dot(n, v), 1e-4);
+    vec3 r = specularDirection(n, v, specularRoughness);
+    vec3 color = surface.diffuse * hemisphere(n) +
+                 environmentBrdf(surface.f0, specularRoughness, nv) * reflectionRadiance(vWorldPos, r, specularRoughness);
     color += directLighting(surface, vWorldPos, n, v, depth, true);
     if (transparent && !preserveSpecular)
         color *= alpha;
