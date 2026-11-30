@@ -113,11 +113,40 @@ public:
         Gpu,  // cull.comp fills the commands' instance counts; no readback
     };
 
+    // Sun shadows: cascaded shadow maps. Each cascade covers a slice of the view's first
+    // `distance` metres with its own size x size map; near slices are short, so close-up
+    // shadows get most of the texels.
+    enum class ShadowFilter
+    {
+        Pcf3x3,  // 4 hardware-PCF taps
+        Pcf5x5,  // 9 taps
+        Pcf7x7,  // 16 taps
+    };
+
+    enum class ShadowQuality
+    {
+        Low,     // 2 cascades of 1024, 3x3 filter, 30 m
+        Medium,  // 3 cascades of 1024, 3x3 filter, 50 m: the minimum target hardware (Intel HD 4600)
+        High,    // 4 cascades of 2048, 5x5 filter, 80 m, blended
+        Ultra,   // 4 cascades of 4096, 7x7 filter, 150 m, blended
+    };
+
+    static constexpr int MaxCascades = 4;
+
     struct ShadowSettings
     {
         bool enabled = true;
-        int size = 1024;
-        float distance = 30.0f;
+        int size = 1024;  // per cascade
+        float distance = 50.0f;
+        int cascades = 3;  // [1, MaxCascades]
+        // Split distances: 0 = uniform, 1 = logarithmic (more resolution close to the camera)
+        float splitLambda = 0.8f;
+        // Fraction of each cascade's depth range, at its far end, faded into the next one; 0 = hard switch
+        float cascadeBlend = 0.0f;
+        ShadowFilter filter = ShadowFilter::Pcf3x3;
+        bool showCascades = false;  // tints each cascade's pixels
+
+        static ShadowSettings preset(ShadowQuality quality);
     };
 
     enum class Tonemapper
@@ -330,8 +359,17 @@ private:
     bool m_lightsDirty = true;
     bool m_depthPrepass = false;
     ShadowSettings m_shadowSettings;
-    glm::mat4 m_shadowMatrix{1.0f};
-    float m_shadowNormalOffset = 0.0f;
+    // Every cascade shares the light's rotation; each cascade's orthographic projection to
+    // uv + depth is then a scale and an offset
+    struct CascadeUniforms
+    {
+        glm::mat3 lightRotation{1.0f};      // world to light space
+        glm::vec4 scale[MaxCascades]{};     // xyz: light space to uv + depth; w: normal offset in metres
+        glm::vec4 offset[MaxCascades]{};
+        glm::vec4 splits{0.0f};             // view-space depth where each cascade ends
+        int count = 0;
+    };
+    CascadeUniforms m_cascades;
 
     struct ModelEntry
     {
@@ -433,10 +471,6 @@ private:
     GLint m_viewDepthLocation = -1;
     GLint m_clusterTileLocation = -1;
     GLint m_clusterZLocation = -1;
-    GLint m_shadowsLocation = -1;
-    GLint m_shadowMatrixLocation = -1;
-    GLint m_shadowNormalOffsetLocation = -1;
-    GLint m_shadowDistanceLocation = -1;
     GLint m_depthViewProjLocation = -1;
     GLint m_sunDirectionLocation = -1;
     GLint m_sunRadianceLocation = -1;
@@ -479,6 +513,8 @@ private:
     void uploadLights();
     void uploadClusters();
     void renderShadowMap(const ViewMatrices& view);
+    // The sun's shadow uniforms (lighting.glsl) of the bound program
+    void setShadowUniforms(const Shader& shader, bool shadows) const;
     void prepare();
     void drawScene(bool highlightedOnly) const;
     bool transparent(MaterialId material) const

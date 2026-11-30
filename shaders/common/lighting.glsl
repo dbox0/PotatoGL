@@ -20,7 +20,7 @@ layout(std430, binding = 3) readonly buffer ClusterLights {
 
 const uvec3 ClusterGrid = uvec3(16, 9, 24);  // LightClusters::X, Y, Z
 
-layout(binding = 1) uniform sampler2DShadow uShadowMap;
+layout(binding = 1) uniform sampler2DArrayShadow uShadowMap;  // one layer per cascade
 
 uniform vec3 uSunDirection;  // towards the light
 uniform vec3 uSunRadiance;
@@ -31,10 +31,18 @@ uniform vec4 uViewDepth;  // view-space depth = dot(xyz, worldPos) + w
 uniform vec2 uClusterTile;  // tiles per pixel
 uniform vec3 uClusterZ;     // slice = f(depth) * x + y, f = log when z = 1
 
+// Renderer::CascadeUniforms
+const int MaxCascades = 4;
 uniform bool uShadows;
-uniform mat4 uShadowMatrix;  // world to shadow map uv + depth
-uniform float uShadowNormalOffset;
+uniform mat3 uShadowRotation;              // world to light space, shared by every cascade
+uniform vec4 uCascadeScale[MaxCascades];   // xyz: light space to uv + depth; w: normal offset in metres
+uniform vec4 uCascadeOffset[MaxCascades];
+uniform vec4 uCascadeSplits;               // view-space depth where each cascade ends
+uniform int uCascadeCount;
+uniform float uCascadeBlend;               // fraction of a cascade's range faded into the next one
+uniform int uShadowFilter;                 // Renderer::ShadowFilter: 0 = 3x3, 1 = 5x5, 2 = 7x7
 uniform float uShadowDistance;
+uniform bool uShowCascades;
 
 const float PI = 3.14159265;
 
@@ -129,15 +137,93 @@ vec3 viewVector(vec3 worldPos) {
     return normalize(uEye.xyz - worldPos * uEye.w);
 }
 
-// 4 hardware-PCF taps half a texel apart: a 3x3 tent filter. Normal offset instead of a large depth bias.
+// Tent-filtered PCF from bilinear hardware-PCF taps placed and weighted so they sum to a
+// 3x3, 5x5 or 7x7 tent (Castano 2013, "Shadow Mapping Summary"): 4, 9 or 16 taps
+float shadowTap(vec2 base, vec2 offset, vec2 texel, float layer, float depth) {
+    return texture(uShadowMap, vec4(base + offset * texel, layer, depth));
+}
+
+float shadowPcf(vec3 p, float layer) {
+    vec2 size = vec2(textureSize(uShadowMap, 0).xy);
+    vec2 texel = 1.0 / size;
+    vec2 uv = p.xy * size;
+    vec2 base = floor(uv + 0.5);
+    vec2 st = uv + 0.5 - base;
+    base = (base - 0.5) * texel;
+    float s = st.x, t = st.y;
+    float sum = 0.0;
+
+    if (uShadowFilter == 0) {
+        vec2 uw = vec2(3.0 - 2.0 * s, 1.0 + 2.0 * s);
+        vec2 u = vec2((2.0 - s) / uw.x - 1.0, s / uw.y + 1.0);
+        vec2 vw = vec2(3.0 - 2.0 * t, 1.0 + 2.0 * t);
+        vec2 v = vec2((2.0 - t) / vw.x - 1.0, t / vw.y + 1.0);
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i)
+                sum += uw[i] * vw[j] * shadowTap(base, vec2(u[i], v[j]), texel, layer, p.z);
+        return sum * (1.0 / 16.0);
+    }
+    if (uShadowFilter == 1) {
+        vec3 uw = vec3(4.0 - 3.0 * s, 7.0, 1.0 + 3.0 * s);
+        vec3 u = vec3((3.0 - 2.0 * s) / uw.x - 2.0, (3.0 + s) / uw.y, s / uw.z + 2.0);
+        vec3 vw = vec3(4.0 - 3.0 * t, 7.0, 1.0 + 3.0 * t);
+        vec3 v = vec3((3.0 - 2.0 * t) / vw.x - 2.0, (3.0 + t) / vw.y, t / vw.z + 2.0);
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 3; ++i)
+                sum += uw[i] * vw[j] * shadowTap(base, vec2(u[i], v[j]), texel, layer, p.z);
+        return sum * (1.0 / 144.0);
+    }
+    vec4 uw = vec4(5.0 * s - 6.0, 11.0 * s - 28.0, -(11.0 * s + 17.0), -(5.0 * s + 1.0));
+    vec4 u = vec4((4.0 * s - 5.0) / uw.x - 3.0, (4.0 * s - 16.0) / uw.y - 1.0,
+                  -(7.0 * s + 5.0) / uw.z + 1.0, -s / uw.w + 3.0);
+    vec4 vw = vec4(5.0 * t - 6.0, 11.0 * t - 28.0, -(11.0 * t + 17.0), -(5.0 * t + 1.0));
+    vec4 v = vec4((4.0 * t - 5.0) / vw.x - 3.0, (4.0 * t - 16.0) / vw.y - 1.0,
+                  -(7.0 * t + 5.0) / vw.z + 1.0, -t / vw.w + 3.0);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i)
+            sum += uw[i] * vw[j] * shadowTap(base, vec2(u[i], v[j]), texel, layer, p.z);
+    return sum * (1.0 / 2704.0);
+}
+
+// The cascade covering a view-space depth: the first whose split lies beyond it
+int shadowCascade(float depth) {
+    int cascade = int(dot(vec4(greaterThan(vec4(depth), uCascadeSplits)), vec4(1.0)));
+    return min(cascade, uCascadeCount - 1);
+}
+
+// lightPos, lightNormal: in light space. Normal offset (scaled to the cascade's texels)
+// instead of a large depth bias.
+float cascadeShadow(int cascade, vec3 lightPos, vec3 lightNormal) {
+    vec4 scale = uCascadeScale[cascade];
+    vec3 p = (lightPos + lightNormal * scale.w) * scale.xyz + uCascadeOffset[cascade].xyz;
+    return shadowPcf(p, float(cascade));
+}
+
 float sunShadow(vec3 worldPos, vec3 n, float depth) {
-    vec3 p = (uShadowMatrix * vec4(worldPos + n * uShadowNormalOffset, 1.0)).xyz;
-    vec2 texel = 0.5 / vec2(textureSize(uShadowMap, 0));
-    float lit = texture(uShadowMap, vec3(p.xy + vec2(-texel.x, -texel.y), p.z))
-              + texture(uShadowMap, vec3(p.xy + vec2( texel.x, -texel.y), p.z))
-              + texture(uShadowMap, vec3(p.xy + vec2(-texel.x,  texel.y), p.z))
-              + texture(uShadowMap, vec3(p.xy + vec2( texel.x,  texel.y), p.z));
-    return mix(lit * 0.25, 1.0, smoothstep(0.8 * uShadowDistance, uShadowDistance, depth));
+    vec3 lightPos = uShadowRotation * worldPos;
+    vec3 lightNormal = uShadowRotation * n;
+    int cascade = shadowCascade(depth);
+    float lit = cascadeShadow(cascade, lightPos, lightNormal);
+
+    // Fade into the next cascade over the far end of this one's range
+    if (cascade + 1 < uCascadeCount && uCascadeBlend > 0.0) {
+        float end = uCascadeSplits[cascade];
+        float start = cascade > 0 ? uCascadeSplits[cascade - 1] : 0.0;
+        float band = uCascadeBlend * (end - start);
+        float w = clamp((depth - (end - band)) / band, 0.0, 1.0);
+        if (w > 0.0)
+            lit = mix(lit, cascadeShadow(cascade + 1, lightPos, lightNormal), w);
+    }
+    return mix(lit, 1.0, smoothstep(0.8 * uShadowDistance, uShadowDistance, depth));
+}
+
+// Debug view: red, green, blue, yellow by cascade; untinted past the shadow distance
+vec3 cascadeTint(float depth) {
+    if (!uShadows || depth > uShadowDistance)
+        return vec3(1.0);
+    const vec3 tints[MaxCascades] = vec3[](vec3(1.0, 0.35, 0.35), vec3(0.35, 1.0, 0.35),
+                                           vec3(0.35, 0.5, 1.0), vec3(1.0, 1.0, 0.35));
+    return tints[shadowCascade(depth)];
 }
 
 // The sun (shadowed if uShadows and shadowed) plus the point and spot lights of this pixel's cluster

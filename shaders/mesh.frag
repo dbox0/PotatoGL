@@ -59,6 +59,8 @@ void main() {
     if (transparent && !preserveSpecular)
         color *= alpha;
     color += mat.emission.rgb * alpha;
+    if (uShowCascades)
+        color *= cascadeTint(depth);
 
     FragColor = vec4(color, alpha);
 }

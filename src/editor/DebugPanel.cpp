@@ -97,6 +97,22 @@ void DebugPanel::draw(const OverlayContext& context)
                 renderer.setDepthPrepass(prepass);
             Renderer::ShadowSettings& shadows = renderer.shadowSettings();
             ImGui::Checkbox("Shadows", &shadows.enabled);
+            ImGui::BeginDisabled(!shadows.enabled);
+            static constexpr const char* QualityNames[] = {"Low", "Medium", "High", "Ultra"};
+            if (ImGui::BeginCombo("Shadow preset", "Apply...")) {
+                for (int q = 0; q < 4; ++q) {
+                    if (ImGui::Selectable(QualityNames[q])) {
+                        const bool showCascades = shadows.showCascades;
+                        shadows = Renderer::ShadowSettings::preset(static_cast<Renderer::ShadowQuality>(q));
+                        shadows.showCascades = showCascades;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Low: 2 x 1024, 3x3, 30 m\n"
+                                  "Medium: 3 x 1024, 3x3, 50 m (Intel HD 4600)\n"
+                                  "High: 4 x 2048, 5x5, 80 m, blended\n"
+                                  "Ultra: 4 x 4096, 7x7, 150 m, blended");
             static constexpr int ShadowSizes[] = {512, 1024, 2048, 4096};
             if (ImGui::BeginCombo("Shadow map", std::to_string(shadows.size).c_str())) {
                 for (const int size : ShadowSizes) {
@@ -105,7 +121,19 @@ void DebugPanel::draw(const OverlayContext& context)
                 }
                 ImGui::EndCombo();
             }
-            ImGui::SliderFloat("Shadow distance", &shadows.distance, 5.0f, 100.0f, "%.0f m");
+            ImGui::SetItemTooltip("Per cascade");
+            ImGui::SliderInt("Cascades", &shadows.cascades, 1, Renderer::MaxCascades);
+            ImGui::SliderFloat("Shadow distance", &shadows.distance, 5.0f, 300.0f, "%.0f m", ImGuiSliderFlags_Logarithmic);
+            ImGui::SliderFloat("Split lambda", &shadows.splitLambda, 0.0f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("0: equal slices; 1: logarithmic, most resolution close to the camera");
+            ImGui::SliderFloat("Cascade blend", &shadows.cascadeBlend, 0.0f, 0.5f, "%.2f");
+            ImGui::SetItemTooltip("Fraction of each cascade faded into the next; 0 = hard switch.\n"
+                                  "Pixels in the band sample two cascades");
+            int filter = static_cast<int>(shadows.filter);
+            if (ImGui::Combo("Shadow filter", &filter, "3x3 (4 taps)\0" "5x5 (9 taps)\0" "7x7 (16 taps)\0"))
+                shadows.filter = static_cast<Renderer::ShadowFilter>(filter);
+            ImGui::Checkbox("Show cascades", &shadows.showCascades);
+            ImGui::EndDisabled();
         }
 
         if (ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen)) {

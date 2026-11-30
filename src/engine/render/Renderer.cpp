@@ -4,6 +4,7 @@
 #include "engine/core/Paths.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -77,7 +78,7 @@ Renderer::Renderer(const Config& config)
     addMaterial(Material{});  // DefaultMaterial
     glGenVertexArrays(1, &m_emptyVao);
     // Allocated up front so the shadow sampler always has a depth texture behind it
-    m_shadowMap.resize(m_shadowSettings.size);
+    m_shadowMap.resize(m_shadowSettings.size, m_shadowSettings.cascades);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
@@ -159,10 +160,6 @@ void Renderer::onShadersLoaded()
     m_viewDepthLocation = m_shader.uniformLocation("uViewDepth");
     m_clusterTileLocation = m_shader.uniformLocation("uClusterTile");
     m_clusterZLocation = m_shader.uniformLocation("uClusterZ");
-    m_shadowsLocation = m_shader.uniformLocation("uShadows");
-    m_shadowMatrixLocation = m_shader.uniformLocation("uShadowMatrix");
-    m_shadowNormalOffsetLocation = m_shader.uniformLocation("uShadowNormalOffset");
-    m_shadowDistanceLocation = m_shader.uniformLocation("uShadowDistance");
     m_depthViewProjLocation = m_depthShader.uniformLocation("uViewProj");
     m_sunDirectionLocation = m_shader.uniformLocation("uSunDirection");
     m_sunRadianceLocation = m_shader.uniformLocation("uSunRadiance");
@@ -1022,10 +1019,52 @@ void Renderer::setLightingUniforms(const Shader& shader, const glm::mat4& viewPr
     glUniform3fv(shader.uniformLocation("uSunRadiance"), 1, &m_sunRadiance.x);
     glUniform3fv(shader.uniformLocation("uSkyColor"), 1, &m_skyColor.x);
     glUniform3fv(shader.uniformLocation("uGroundColor"), 1, &m_groundColor.x);
+    setShadowUniforms(shader, shadows);
+}
+
+void Renderer::setShadowUniforms(const Shader& shader, bool shadows) const
+{
+    const ShadowSettings& settings = m_shadowSettings;
     glUniform1i(shader.uniformLocation("uShadows"), shadows ? 1 : 0);
-    Shader::setMat4(shader.uniformLocation("uShadowMatrix"), m_shadowMatrix);
-    glUniform1f(shader.uniformLocation("uShadowNormalOffset"), m_shadowNormalOffset);
-    glUniform1f(shader.uniformLocation("uShadowDistance"), m_shadowSettings.distance);
+    glUniformMatrix3fv(shader.uniformLocation("uShadowRotation"), 1, GL_FALSE, glm::value_ptr(m_cascades.lightRotation));
+    glUniform4fv(shader.uniformLocation("uCascadeScale"), MaxCascades, &m_cascades.scale[0].x);
+    glUniform4fv(shader.uniformLocation("uCascadeOffset"), MaxCascades, &m_cascades.offset[0].x);
+    glUniform4fv(shader.uniformLocation("uCascadeSplits"), 1, &m_cascades.splits.x);
+    glUniform1i(shader.uniformLocation("uCascadeCount"), m_cascades.count);
+    glUniform1f(shader.uniformLocation("uCascadeBlend"), std::clamp(settings.cascadeBlend, 0.0f, 0.5f));
+    glUniform1i(shader.uniformLocation("uShadowFilter"), static_cast<int>(settings.filter));
+    glUniform1f(shader.uniformLocation("uShadowDistance"), settings.distance);
+    glUniform1i(shader.uniformLocation("uShowCascades"), settings.showCascades ? 1 : 0);
+}
+
+Renderer::ShadowSettings Renderer::ShadowSettings::preset(ShadowQuality quality)
+{
+    ShadowSettings s;
+    switch (quality) {
+    case ShadowQuality::Low:
+        s.cascades = 2;
+        s.size = 1024;
+        s.distance = 30.0f;
+        s.filter = ShadowFilter::Pcf3x3;
+        break;
+    case ShadowQuality::Medium:
+        break;
+    case ShadowQuality::High:
+        s.cascades = 4;
+        s.size = 2048;
+        s.distance = 80.0f;
+        s.filter = ShadowFilter::Pcf5x5;
+        s.cascadeBlend = 0.1f;
+        break;
+    case ShadowQuality::Ultra:
+        s.cascades = 4;
+        s.size = 4096;
+        s.distance = 150.0f;
+        s.filter = ShadowFilter::Pcf7x7;
+        s.cascadeBlend = 0.1f;
+        break;
+    }
+    return s;
 }
 
 void Renderer::clearLights()
@@ -1079,61 +1118,104 @@ void Renderer::uploadClusters()
                  static_cast<GLsizeiptr>(indices.size() * sizeof(std::uint32_t)));
 }
 
-// Fits an orthographic box to the bounding sphere of the view frustum's first `distance` metres.
-// The sphere's radius doesn't change as the camera turns, and snapping its center to whole texels
-// keeps shadow edges from shimmering as the camera moves.
+// Cascaded shadow maps. The first `distance` metres of the view are split into slices, closer
+// ones shorter (a blend of uniform and logarithmic splits). Each cascade's orthographic box fits
+// the bounding sphere of its slice: the radius doesn't change as the camera turns, and snapping
+// the center to whole texels keeps shadow edges from shimmering as the camera moves.
 void Renderer::renderShadowMap(const ViewMatrices& view)
 {
     const ShadowSettings& settings = m_shadowSettings;
-    m_shadowMap.resize(settings.size);
+    const int count = std::clamp(settings.cascades, 1, MaxCascades);
+    m_shadowMap.resize(settings.size, count);
 
     float zNear, zFar;
     clipPlanes(view.proj, zNear, zFar);
-    const float t = std::clamp((settings.distance - zNear) / (zFar - zNear), 0.0f, 1.0f);
+    const float shadowFar = std::clamp(settings.distance, zNear + 1e-3f, zFar);
+    const float lambda = std::clamp(settings.splitLambda, 0.0f, 1.0f);
+    const float blend = std::clamp(settings.cascadeBlend, 0.0f, 0.5f);
+    // Log splits from a near plane this close would put almost nothing in the first cascade
+    const float logNear = std::max(zNear, 0.05f);
+
+    // Near and far corners of the view frustum, in world space
     const glm::mat4 invViewProj = glm::inverse(view.viewProj());
-    glm::vec3 corners[8];
-    glm::vec3 center(0.0f);
+    glm::vec3 nearCorners[4], farCorners[4];
     for (int i = 0; i < 4; ++i) {
         const glm::vec2 xy(i & 1 ? 1.0f : -1.0f, i & 2 ? 1.0f : -1.0f);
         const glm::vec4 n = invViewProj * glm::vec4(xy, -1.0f, 1.0f);
         const glm::vec4 f = invViewProj * glm::vec4(xy, 1.0f, 1.0f);
-        corners[i] = glm::vec3(n) / n.w;
-        corners[i + 4] = glm::mix(corners[i], glm::vec3(f) / f.w, t);
-        center += corners[i] + corners[i + 4];
+        nearCorners[i] = glm::vec3(n) / n.w;
+        farCorners[i] = glm::vec3(f) / f.w;
     }
-    center /= 8.0f;
-    float radius = 0.0f;
-    for (const glm::vec3& corner : corners)
-        radius = std::max(radius, glm::length(corner - center));
-    radius = std::ceil(radius * 16.0f) / 16.0f;  // float noise must not change the texel size
+    // Depth along the view is linear in the corner interpolation, perspective or not
+    const auto corner = [&](int i, float depth) {
+        return glm::mix(nearCorners[i], farCorners[i], (depth - zNear) / (zFar - zNear));
+    };
 
     const glm::vec3 up = std::abs(m_sunDirection.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
     const glm::mat4 lightView = glm::lookAt(glm::vec3(0.0f), -m_sunDirection, up);
-    glm::vec3 c = glm::vec3(lightView * glm::vec4(center, 1.0f));
-    const float texel = 2.0f * radius / static_cast<float>(settings.size);
-    c.x = std::floor(c.x / texel) * texel;
-    c.y = std::floor(c.y / texel) * texel;
-    // Casters up to a radius beyond the sphere keep depth precision; depth clamp flattens farther ones
-    // onto the near plane, where they still cast
-    const glm::mat4 lightProj = glm::ortho(c.x - radius, c.x + radius, c.y - radius, c.y + radius,
-                                           -(c.z + 2.0f * radius), -(c.z - radius));
-    const glm::mat4 lightViewProj = lightProj * lightView;
     const glm::mat4 toUv = glm::translate(glm::mat4(1.0f), glm::vec3(0.5f)) * glm::scale(glm::mat4(1.0f), glm::vec3(0.5f));
-    m_shadowMatrix = toUv * lightViewProj;
-    m_shadowNormalOffset = 1.5f * texel;
+    // Wider filters reach farther across the surface, so they need a larger normal offset
+    static constexpr float NormalOffsetTexels[] = {1.5f, 2.0f, 2.5f};
+    const float normalOffsetTexels = NormalOffsetTexels[static_cast<int>(settings.filter)];
 
-    cull(lightViewProj, true);  // before the bind: the GPU path dispatches a compute program
-    m_shadowMap.bind();
-    glViewport(0, 0, settings.size, settings.size);
-    glClear(GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_DEPTH_CLAMP);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(1.5f, 2.0f);
-    m_depthShader.use();
-    Shader::setMat4(m_depthViewProjLocation, lightViewProj);
-    drawScene(false);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisable(GL_DEPTH_CLAMP);
+    m_cascades = CascadeUniforms{};
+    m_cascades.lightRotation = glm::mat3(lightView);
+    m_cascades.count = count;
+    m_cascades.splits = glm::vec4(std::numeric_limits<float>::max());
+
+    float sliceStart = zNear, previousSplit = 0.0f;
+    for (int cascade = 0; cascade < count; ++cascade) {
+        const float k = static_cast<float>(cascade + 1) / static_cast<float>(count);
+        const float logSplit = logNear * std::pow(shadowFar / logNear, k);
+        const float uniformSplit = zNear + (shadowFar - zNear) * k;
+        const float sliceEnd = cascade + 1 == count ? shadowFar : glm::mix(uniformSplit, logSplit, lambda);
+        m_cascades.splits[cascade] = sliceEnd;
+
+        // The slice reaches back over the previous cascade's blend band, which samples this one
+        glm::vec3 corners[8];
+        glm::vec3 center(0.0f);
+        for (int i = 0; i < 4; ++i) {
+            corners[i] = corner(i, sliceStart);
+            corners[i + 4] = corner(i, sliceEnd);
+            center += corners[i] + corners[i + 4];
+        }
+        center /= 8.0f;
+        float radius = 0.0f;
+        for (const glm::vec3& c : corners)
+            radius = std::max(radius, glm::length(c - center));
+        radius = std::ceil(radius * 16.0f) / 16.0f;  // float noise must not change the texel size
+
+        glm::vec3 c = glm::vec3(lightView * glm::vec4(center, 1.0f));
+        const float texel = 2.0f * radius / static_cast<float>(settings.size);
+        c.x = std::floor(c.x / texel) * texel;
+        c.y = std::floor(c.y / texel) * texel;
+        // Casters up to a radius beyond the sphere keep depth precision; depth clamp flattens farther ones
+        // onto the near plane, where they still cast
+        const glm::mat4 lightProj = glm::ortho(c.x - radius, c.x + radius, c.y - radius, c.y + radius,
+                                               -(c.z + 2.0f * radius), -(c.z - radius));
+        // Orthographic and axis-aligned with the light: a scale and an offset per axis
+        const glm::mat4 projToUv = toUv * lightProj;
+        m_cascades.scale[cascade] = glm::vec4(projToUv[0][0], projToUv[1][1], projToUv[2][2], normalOffsetTexels * texel);
+        m_cascades.offset[cascade] = glm::vec4(glm::vec3(projToUv[3]), 0.0f);
+
+        const glm::mat4 lightViewProj = lightProj * lightView;
+        cull(lightViewProj, true);  // before the bind: the GPU path dispatches a compute program
+        m_shadowMap.bind(cascade);
+        glViewport(0, 0, settings.size, settings.size);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_CLAMP);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.5f, 2.0f);
+        m_depthShader.use();
+        Shader::setMat4(m_depthViewProjLocation, lightViewProj);
+        drawScene(false);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_DEPTH_CLAMP);
+
+        // Same band as lighting.glsl: the far `blend` of the range from the previous split (0 for the first)
+        sliceStart = sliceEnd - blend * (sliceEnd - previousSplit);
+        previousSplit = sliceEnd;
+    }
 }
 
 // Counting sort by submesh, so each submesh's instances are contiguous and need one command.
@@ -1440,10 +1522,7 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glUniform3fv(m_sunRadianceLocation, 1, &m_sunRadiance.x);
         glUniform3fv(m_skyColorLocation, 1, &m_skyColor.x);
         glUniform3fv(m_groundColorLocation, 1, &m_groundColor.x);
-        glUniform1i(m_shadowsLocation, shadows ? 1 : 0);
-        Shader::setMat4(m_shadowMatrixLocation, m_shadowMatrix);
-        glUniform1f(m_shadowNormalOffsetLocation, m_shadowNormalOffset);
-        glUniform1f(m_shadowDistanceLocation, m_shadowSettings.distance);
+        setShadowUniforms(m_shader, shadows);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_lightSsbo);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_clusterSsbo);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, m_clusterLightSsbo);
@@ -1456,7 +1535,7 @@ void Renderer::render(const ViewMatrices& view, RenderTarget* target, int width,
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, m_reflectionArray);
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture());
+        glBindTexture(GL_TEXTURE_2D_ARRAY, m_shadowMap.texture());
         m_textures.bind(0);
         drawScene(false);
         glDepthFunc(GL_LESS);
